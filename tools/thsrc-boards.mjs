@@ -64,7 +64,10 @@ async function pairQuery(codes, jar, date, a, b, type = 'R') {
       return { south: items(data.DepartureTable), north: items(data.DestinationTable || data.ReturnTable), keys: Object.keys(data || {}),
         hasReturn: !!(data.DestinationTable || data.ReturnTable) };
     }
-    if (res.status < 500 && res.status !== 429) throw new Error(`${a}-${b}: HTTP ${res.status} ${text.slice(0, 120).replace(/\s+/g, ' ')}`);
+    if (res.status < 500 && res.status !== 429) {
+      const title = /<title>([^<]*)/i.exec(text)?.[1]?.trim(), h = /<h[12][^>]*>([^<]*)/i.exec(text)?.[1]?.trim();
+      throw new Error(`${a}-${b}: HTTP ${res.status} server=${res.headers.get('server')} title=${title} heading=${h} allow=${res.headers.get('allow')} sent=${new URLSearchParams(body)} cookies=${jar.header().split(';').map(c => c.split('=')[0].trim()).join(',')}`);
+    }
     await sleep(5000 * (attempt + 1));
   }
   throw new Error(`${a}-${b}: server busy`);
@@ -73,6 +76,8 @@ async function pairQuery(codes, jar, date, a, b, type = 'R') {
 export async function fetchThsrcDay(date, { log = console.log, pause = 1200, normalizeTrainNo } = {}) {
   const jar = cookieJar();
   const codes = await stationCodes(jar, log);
+  const pageRes = await fetch(BASE + '/ArticleContent/a3b630bb-1066-4352-a1ef-58c7b4e8ef7c', { headers: { 'User-Agent': UA, Cookie: jar.header() }, signal: AbortSignal.timeout(30000) });
+  jar.take(pageRes); await pageRes.text();
   const trains = new Map();  // key dir|no -> {dir, no, dep:{}, arr:{}}
   const note = (dir, item, from, to) => {
     const no = normalizeTrainNo(item.TrainNumber ?? item.TrainNo);
