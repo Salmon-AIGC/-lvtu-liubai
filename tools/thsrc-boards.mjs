@@ -139,7 +139,7 @@ export async function describeSearchPage(log = console.log) {
     const page = BASE + '/ArticleContent/a3b630bb-1066-4352-a1ef-58c7b4e8ef7c';
     const html = await (await fetch(page, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(30000) })).text();
     for (const m of html.matchAll(/<form[^>]*>/g)) log('THSRC page form: ' + m[0].slice(0, 200));
-    for (const m of html.matchAll(/.{0,300}(timetableUrl|TimeTable\/Search|TimeTable\/Decrypt|\$\.ajax|fetch\().{0,500}/g)) log('THSRC page context: ' + m[0].replace(/\s+/g, ' '));
+    for (const m of html.matchAll(/[\s\S]{0,900}(TimeTable\/Search|TimeTable\/Decrypt|TimeTable\/IrsTrans)[\s\S]{0,900}/g)) log('THSRC page context: ' + m[0].replace(/\s+/g, ' '));
     const srcs = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)].map(m => new URL(m[1], page).href).filter(u => u.startsWith(BASE));
     log('THSRC page scripts: ' + srcs.join(' '));
     for (const u of srcs) {
