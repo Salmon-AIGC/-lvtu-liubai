@@ -18,8 +18,8 @@
 GitHub Actions（`.github/workflows/pages.yml`）在每天台北時間 03:20 與 15:20，以及每次推送時重新部署：
 
 1. 把 `data.js` 內建、已核對過的完整營運日各寫成一個 `api/timetable/<日期>.json`。
-2. 今天和明天的班表先向台灣高鐵官網的時刻表查詢逐站取得（`tools/thsrc-boards.mjs`）：十二站兩兩配對共 66 組來回查詢，每組間隔約一秒，由各站發車與到站時刻拼回每一班車的完整停站，和 v1.x 的做法相同。這份資料每天重新查詢，所以不會過期。
-3. 官網那一天拼不完整時，改向交通部運輸資料流通服務平臺（TDX）取該日的高鐵每日時刻表。兩者都用 app 自己的轉換與檢查函式產生同格式的檔案。
+2. 今天和明天的班表可以向台灣高鐵官網的時刻表查詢逐站取得（`tools/thsrc-boards.mjs`）：十二站兩兩配對共 66 組來回查詢，每組間隔約一秒，由各站發車與到站時刻拼回每一班車的完整停站，和 v1.x 的做法相同。2026 年 12 月實測時，官網的 CDN 拒絕來自 GitHub 伺服器的查詢（HTTP 405），所以這一步預設關閉；要開啟，在 **Settings → Secrets and variables → Actions → Variables** 新增變數 `THSRC_OFFICIAL`，值為 `1`。
+3. 官網沒開啟或那一天拼不完整時，改向交通部運輸資料流通服務平臺（TDX）取該日的高鐵每日時刻表。兩者都用 app 自己的轉換與檢查函式產生同格式的檔案。
 
 兩個來源都失敗時那一天就不產生檔案，app 會自動改用內建時刻表。TDX 沒帶金鑰時只能少量匿名呼叫，要穩定取得，請自己到 TDX 申請會員金鑰，再到這個儲存庫的 **Settings → Secrets and variables → Actions → New repository secret** 新增兩個 secret：
 

@@ -774,6 +774,8 @@ function drawWave(canvas,samples,seconds,now) {
 const MC={bg:'#080B0F',panel:'#0E1318',panel2:'#131A21',panel3:'#19222B',rule:'#1D2630',rule2:'#2A3541',track:'#3A4653',faint:'#56626E',dim:'#76828E',muted:'#8B97A3',ink2:'#B9C2CB',ink:'#EDF0F3',own:'#6FC6EC',ownInk:'#04121A',red:'#E5534B',yellow:'#E3B341',green:'#3FB97A',plat:'#4D5A67'};
 const MIMIC_GEO={
  wall:{g:28,L:15,zh:24,lh:13,tagW:42,tagH:22,rowGap:5,name:16,sub:13,pf:4,aKm:0.6,lead:22},
+ // A short wall strip (one-screen tablet layouts): tighter spacing so the line keeps its width.
+ wallTight:{g:21,L:13,zh:21,lh:11,tagW:40,tagH:19,rowGap:3,name:15,sub:12,pf:3,aKm:0.6,lead:8,wxH:42},
  pane:{g:24,L:13,zh:21,lh:11,tagW:40,tagH:20,rowGap:5,name:15,sub:13,pf:4,aKm:0.6,lead:16},
  phone:{g:34,L:12,zh:15,lh:9,tagW:44,tagH:20,rowGap:6,name:15,sub:13,pf:3,aKm:0.6,lead:10},
 };
@@ -819,7 +821,7 @@ class MimicBoard{
   const box=this.svg.parentElement,W=Math.max(300,Math.round(box.clientWidth)),avail=box.clientHeight;
   if(W===this.width&&(this.mode!=='wall'||avail===this.availH))return false;
   this.width=W;this.availH=avail;
-  const mode=this.mode=W>=960?'wall':W>=560?'pane':'phone',G=this.G=MIMIC_GEO[mode];
+  const mode=this.mode=W>=960?'wall':W>=560?'pane':'phone',G=this.G=MIMIC_GEO[mode==='wall'&&avail>0&&avail<250?'wallTight':mode];
   const svg=this.svg;svg.replaceChildren();
   const L=this.static={};for(const k of ['zone','track','occ','plat','label','lead','train','tag','wx','note'])L[k]=mEl('g');
   const runs=this.runs=[];
@@ -828,7 +830,7 @@ class MimicBoard{
   else runs.push(this.makeRun(0,11,'v',Math.round(W/2)-6,60,1000,G));
   runs.forEach((r,i)=>{r.first=i===0;r.last=i===runs.length-1;});
   const out=this.out=G.g+G.L+4+G.pf+8+G.lead,tagStep=G.tagH+G.rowGap;let y=8;
-  for(const run of runs){if(run.axis!=='h')continue;run.oy=y+out+tagStep+2;run.wxY=run.oy+out+tagStep+8;run.wxH=(this.wx||run.last)?46:0;y=run.wxY+run.wxH+(run.last?0:18);}
+  for(const run of runs){if(run.axis!=='h')continue;run.oy=y+out+tagStep+2;run.wxY=run.oy+out+tagStep+8;run.wxH=(this.wx||run.last)?(G.wxH||46):0;y=run.wxY+run.wxH+(run.last?0:18);}
   let H=mode==='phone'?runs[0].oy+runs[0].len+44:y+4;
   if(mode==='wall'){const dy=Math.max(0,Math.floor((avail-H)/2));for(const run of runs){run.oy+=dy;run.wxY+=dy;}H=Math.max(H,avail);}
   this.height=H;svg.setAttribute('viewBox',`0 0 ${W} ${H}`);svg.style.height=mode==='wall'?'100%':H+'px';
@@ -2174,7 +2176,7 @@ async function importScheduleFile(event){
  }catch(e){toast('班表匯入拒絕：'+e.message);}finally{event.target.value='';}
 }
 function appendTimetableSources(body){
- paragraph(body,'常規班表與當日營運：台灣高鐵官網時刻表查詢（每天兩次逐站重新取得），官網取不到時改用交通部運輸資料流通服務平臺（TDX）。'+(DATA.timetable.completeDailyDates?.length?'內建 '+DATA.timetable.completeDailyDates.length+' 個完整當日班表日期。':''),'source-note');for(const db of [DATA.timetable,...(activeDay?[activeDay]:[]),...(importedSnapshot?[importedSnapshot]:[])]){
+ paragraph(body,'常規班表與當日營運：交通部運輸資料流通服務平臺（TDX）每天兩次重新取得；可另外開啟台灣高鐵官網逐站查詢。'+(DATA.timetable.completeDailyDates?.length?'內建 '+DATA.timetable.completeDailyDates.length+' 個完整當日班表日期。':''),'source-note');for(const db of [DATA.timetable,...(activeDay?[activeDay]:[]),...(importedSnapshot?[importedSnapshot]:[])]){
   paragraph(body,scheduleSummary({...db,sourceKind:db.trains[0]?.sourceKind})+`\n${db.trains.length} 筆班次記錄`,'source-note');
   externalLink(body,'時刻表原始來源',db.sourceURL);
  }

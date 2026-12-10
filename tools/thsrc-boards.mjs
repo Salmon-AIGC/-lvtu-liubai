@@ -77,9 +77,7 @@ export async function fetchThsrcDay(date, { log = console.log, pause = 1200, nor
   const jar = cookieJar();
   const codes = await stationCodes(jar, log);
   const pageRes = await fetch(BASE + '/ArticleContent/a3b630bb-1066-4352-a1ef-58c7b4e8ef7c', { headers: { 'User-Agent': UA, Cookie: jar.header() }, signal: AbortSignal.timeout(30000) });
-  jar.take(pageRes); const pageHtml = await pageRes.text();
-  const sel = id => (new RegExp(`id="${id}"[\\s\\S]{0,1500}?</select>`).exec(pageHtml)?.[0] || '').match(/value="[^"]*"/g)?.slice(0, 6).join(' ');
-  log(`THSRC page: outWardTime ${sel('outWardTime')} | Departdate03 ${/id="Departdate03"[^>]*>/.exec(pageHtml)?.[0]}`);
+  jar.take(pageRes); await pageRes.text();
   const trains = new Map();  // key dir|no -> {dir, no, dep:{}, arr:{}}
   const note = (dir, item, from, to) => {
     const no = normalizeTrainNo(item.TrainNumber ?? item.TrainNo);
@@ -139,19 +137,3 @@ export async function fetchThsrcDay(date, { log = console.log, pause = 1200, nor
     validFrom: date, validUntil: date, verifiedThrough: date, completeDailyDates: [date], coverage: 'complete_service_day', trains: out };
 }
 
-// Diagnostic for when the search call is refused: list where the official timetable page sends
-// its search (script files and lines that mention the timetable search), for the build log.
-export async function describeSearchPage(log = console.log) {
-  try {
-    const page = BASE + '/ArticleContent/a3b630bb-1066-4352-a1ef-58c7b4e8ef7c';
-    const html = await (await fetch(page, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(30000) })).text();
-    for (const m of html.matchAll(/<form[^>]*>/g)) log('THSRC page form: ' + m[0].slice(0, 200));
-    const at = html.indexOf("url: '/TimeTable/Search'"); if (at >= 0) log('THSRC search call: ' + html.slice(at, at + 1400).replace(/\s+/g, ' '));
-    const srcs = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)].map(m => new URL(m[1], page).href).filter(u => u.startsWith(BASE));
-    log('THSRC page scripts: ' + srcs.join(' '));
-    for (const u of srcs) {
-      const js = await (await fetch(u, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(30000) })).text();
-      for (const m of js.matchAll(/.{0,160}(TimeTable|Timetable)\/.{0,200}/g)) log(`THSRC script ${u.split('/').pop().slice(0, 40)}: ${m[0].replace(/\s+/g, ' ')}`);
-    }
-  } catch (e) { log('THSRC page description failed: ' + e.message); }
-}

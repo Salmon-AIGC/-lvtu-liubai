@@ -30,6 +30,7 @@ jobs:
         env:
           TDX_CLIENT_ID: ${{ secrets.TDX_CLIENT_ID }}
           TDX_CLIENT_SECRET: ${{ secrets.TDX_CLIENT_SECRET }}
+          THSRC_OFFICIAL: ${{ vars.THSRC_OFFICIAL }}
         run: node tools/fetch-timetable.mjs
       - name: Build site and service worker
         run: node tools/build.mjs
