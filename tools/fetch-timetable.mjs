@@ -60,7 +60,10 @@ if (id && secret) {
     auth = { Authorization: 'Bearer ' + (await r.json()).access_token };
     console.log('TDX: signed in with repository secrets');
   } catch (e) { console.log('TDX: sign-in failed (' + e.message + '); trying without a token'); }
-} else console.log('TDX: no repository secrets; trying without a token');
+} else {
+  console.log(`TDX: secrets seen by this build: TDX_CLIENT_ID ${id ? 'yes' : 'no'}, TDX_CLIENT_SECRET ${secret ? 'yes' : 'no'}; trying without a token`);
+  if (process.env.TDX_KEYS_IN_VARIABLES === 'yes') console.log('TDX: keys were found under Actions Variables; they must be Secrets to be used');
+}
 
 const done = new Set();
 // The official site's CDN refused this search from GitHub's servers (HTTP 405, Dec 2026),

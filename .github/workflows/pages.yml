@@ -21,6 +21,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # Lets the TDX keys be stored either as repository secrets or as secrets of the github-pages environment.
+    environment: github-pages
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -31,6 +33,8 @@ jobs:
           TDX_CLIENT_ID: ${{ secrets.TDX_CLIENT_ID }}
           TDX_CLIENT_SECRET: ${{ secrets.TDX_CLIENT_SECRET }}
           THSRC_OFFICIAL: ${{ vars.THSRC_OFFICIAL }}
+          # Only says yes or no, never the value: keys saved as Variables instead of Secrets are not used.
+          TDX_KEYS_IN_VARIABLES: ${{ (vars.TDX_CLIENT_ID != '' || vars.TDX_CLIENT_SECRET != '') && 'yes' || 'no' }}
         run: node tools/fetch-timetable.mjs
       - name: Build site and service worker
         run: node tools/build.mjs

@@ -1341,6 +1341,37 @@ async function fetchOfficialDay(date,{fetcher=fetch,now=Date.now(),parallel=3}={
  }
 }
 
+
+// data/tdx-browser
+// v2.1.2: 交通部運輸資料流通服務平臺 (TDX) DailyTimetable read straight from this browser, without a key.
+// One request returns the whole day. TDX allows a small number of keyless requests from each address
+// per day, so a device reads each date at most once every six hours (the freshness rule in getServiceDay).
+const TDX_DAILY='https://tdx.transportdata.tw/api/basic/v2/Rail/THSR/DailyTimetable/TrainDate/';
+const tdxStatus={state:'idle',date:null,detail:'',at:0,trains:0};
+async function fetchTdxDay(date,{fetcher=fetch,now=Date.now()}={}){
+ Object.assign(tdxStatus,{state:'running',date,detail:'',at:now,trains:0});
+ try{
+  let r;
+  try{r=await fetcher(TDX_DAILY+encodeURIComponent(date)+'?%24format=JSON',{headers:{Accept:'application/json'},credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(25000)});}
+  catch(e){const x=Error('瀏覽器沒有讀到 TDX 的回應（可能是網路中斷，或 TDX 不允許本站讀取）');x.blocked=e instanceof TypeError;throw x;}
+  if(r.status===429)throw Error('TDX 今天的免金鑰查詢次數已用完（HTTP 429）');
+  if(!r.ok)throw Error('TDX 回應 HTTP '+r.status);
+  const raw=await r.json();
+  const list=Array.isArray(raw)?raw:raw.TrainTimetables||raw.DailyTrainTimetables||[];
+  if(!list.length)throw Error('TDX 沒有這一天的班表');
+  const updated=list.map(x=>x.UpdateTime).filter(Boolean).sort().at(-1)||new Date(now).toISOString();
+  const iso=new Date(now).toISOString();
+  const snapshot=validateServiceDay(importTDX(list,{scheduleVersion:'TDX-'+date+'-'+updated,sourceName:'交通部運輸資料流通服務平臺（TDX，由這台裝置讀取）',
+   sourceURL:'https://tdx.transportdata.tw/',sourceUpdatedAt:updated.slice(0,10),verifiedAt:iso,validFrom:date,validUntil:date,verifiedThrough:date,completeDailyDates:[date],coverage:'complete_service_day'}),date);
+  if(snapshot.trains.length<100)throw Error('TDX 只回了 '+snapshot.trains.length+' 班，不像完整的一天');
+  Object.assign(tdxStatus,{state:'ok',trains:snapshot.trains.length,at:Date.now()});
+  return snapshot;
+ }catch(error){
+  Object.assign(tdxStatus,{state:error.blocked?'blocked':'failed',detail:error.message||'TDX 查詢失敗',at:Date.now()});
+  throw error;
+ }
+}
+
 // data/service-day
 const dayRequests=new Map(),dayRecords=new Map(),dayFailures=new Map();
 function freshDay(record,now=Date.now()) {
@@ -1360,16 +1391,20 @@ async function getServiceDay(date,{load,save,fetcher=fetch,now=Date.now(),force=
   // A day already read from the official site stays for six hours; a day from this site's file is
   // replaced as soon as the official lookup may run again (half an hour after it last failed).
   const wantOfficial=official&&(force||!['blocked','failed'].includes(officialStatus.state)||now-officialStatus.at>1800000);
-  const fromOfficial=String(saved?.snapshot?.sourceName||'').startsWith('台灣高鐵官網');
-  if(!force&&freshDay(saved,now)&&(fromOfficial||!wantOfficial))return {snapshot:saved.snapshot};
+  const wantTdx=official&&(force||!['blocked','failed'].includes(tdxStatus.state)||now-tdxStatus.at>1800000);
+  // A day that came from the official site or from TDX (here or in this site's file) is already exact.
+  const live=String(saved?.snapshot?.sourceName||'').startsWith('台灣高鐵官網')||saved?.snapshot?.trains?.[0]?.sourceKind==='tdx_daily';
+  if(!force&&freshDay(saved,now)&&(live||!(wantOfficial||wantTdx)))return {snapshot:saved.snapshot};
   if(!force&&(dayFailures.get(date)||0)>now)return {snapshot:saved?.snapshot,error:'暫時無法更新'};
   try{
-   // v2.1.1: first the official site, read from this browser (the v1.x order); then this site's own day file.
+   // v2.1.1: first the official site, read from this browser (the v1.x order); v2.1.2 adds TDX; then this site's own day file.
    let snapshot=null;
    if(wantOfficial){try{snapshot=await fetchOfficialDay(date,{fetcher,now});}catch{}}
+   // v2.1.2: then TDX, read from this browser without a key.
+   if(!snapshot&&wantTdx){try{snapshot=await fetchTdxDay(date,{fetcher,now});}catch{}}
    if(!snapshot){
     const response=await fetcher('./api/timetable/'+encodeURIComponent(date)+'.json',{cache:'no-store',signal:AbortSignal.timeout(25000)});
-    if(!response.ok)throw Error(official&&officialStatus.detail?officialStatus.detail:'班表服務暫時無法提供這一天的資料');
+    if(!response.ok)throw Error(official&&(tdxStatus.detail||officialStatus.detail)?(tdxStatus.detail||officialStatus.detail):'班表服務暫時無法提供這一天的資料');
     snapshot=validateServiceDay(await response.json(),date);
    }
    const record={checkedAt:Math.min(now,Date.parse(snapshot.verifiedAt)),snapshot};
@@ -2007,6 +2042,11 @@ function officialText(){const st=officialStatus;
  if(st.state==='ok')return '成功：'+st.date+' 共 '+st.trains+' 班（'+st.requests+' 次查詢）';
  if(st.state==='blocked'||st.state==='failed')return '未成功：'+st.detail;
  return activeDay?.trains?.[0]?.sourceKind==='thsrc_daily'&&activeDay.sourceName?.includes('官網')?'今天已用官網資料':'這次開啟尚未查詢';}
+function tdxText(){const st=tdxStatus;
+ if(st.state==='running')return '查詢中';
+ if(st.state==='ok')return '成功：'+st.date+' 共 '+st.trains+' 班';
+ if(st.state==='blocked'||st.state==='failed')return '未成功：'+st.detail;
+ return activeDay?.trains?.[0]?.sourceKind==='tdx_daily'?'今天已用 TDX 資料':'官網成功時不需要查詢';}
 function showSettings(){info('設定與本地資料',body=>{
  // v2.1: the environment line moved here from the header.
  const limits=environmentLimits(ENV),envRow=elem('div',null,'env-row');
@@ -2015,15 +2055,18 @@ function showSettings(){info('設定與本地資料',body=>{
  body.append(elem('h2','執行環境'),envRow);
  // v2.1.1: the official-site day lookup runs in this browser; its last result is shown here so it can be checked on the device.
  if(ENV.kind==='self'){
-  body.append(elem('h2','當日班表（高鐵官網逐站查詢）'));
+  body.append(elem('h2','當日班表（由這台裝置查詢）'));
   const offRow=elem('div',null,'env-row'),st=officialStatus;
-  offRow.append(elem('span',null,'lamp '+({ok:'g',running:'y',idle:'y'}[st.state]||'r')),elem('span',officialText()));
+  offRow.append(elem('span',null,'lamp '+({ok:'g',running:'y',idle:'y'}[st.state]||'r')),elem('span','高鐵官網　'+officialText()));
+  const tdxRow=elem('div',null,'env-row');
+  tdxRow.append(elem('span',null,'lamp '+({ok:'g',running:'y',idle:'y'}[tdxStatus.state]||'r')),elem('span','TDX　'+tdxText()));
   const offBtn=elem('button','立即查詢今天','btn small');offBtn.type='button';offBtn.disabled=st.state==='running';
-  offBtn.onclick=async()=>{offBtn.disabled=true;offRow.children[1].textContent='查詢中…';const t=setInterval(()=>{offRow.children[1].textContent=officialText();},700);
+  offBtn.onclick=async()=>{offBtn.disabled=true;offRow.children[1].textContent='高鐵官網　查詢中…';const t=setInterval(()=>{offRow.children[1].textContent='高鐵官網　'+officialText();tdxRow.children[1].textContent='TDX　'+tdxText();},700);
    const date=taipeiDate(),r=await fetchServiceDate(date,true);clearInterval(t);if(r.snapshot&&date===taipeiDate())activeDay=r.snapshot;
-   logSystem(officialStatus.state==='ok'?'ok':'lim','官網班表',officialText());showSettings();};
-  offRow.append(offBtn);body.append(offRow);
-  paragraph(body,'由這台裝置的瀏覽器向台灣高鐵官網「時刻表與票價查詢」逐站查詢當天十二站到發（66 組起訖），拼回每一班的停靠時刻。官網不允許本站讀取時，改用本站每天兩次整理的班表檔。','fine');
+   logSystem(officialStatus.state==='ok'?'ok':'lim','官網班表',officialText());
+   if(tdxStatus.state!=='idle')logSystem(tdxStatus.state==='ok'?'ok':'lim','TDX 班表',tdxText());showSettings();};
+  offRow.append(offBtn);body.append(offRow,tdxRow);
+  paragraph(body,'先向台灣高鐵官網「時刻表與票價查詢」逐站查詢當天十二站到發（66 組起訖）。官網不允許本站讀取時，改向交通部運輸資料流通服務平臺（TDX）讀取當天到發，不需要金鑰，每台裝置每天只讀幾次。兩者都不行時，用本站每天兩次整理的班表檔。','fine');
  }
  body.append(elem('h2','顯示'));
  const disp=elem('div',null,'info-actions');
@@ -2299,7 +2342,7 @@ async function importScheduleFile(event){
  }catch(e){toast('班表匯入拒絕：'+e.message);}finally{event.target.value='';}
 }
 function appendTimetableSources(body){
- paragraph(body,'當日班表：先由你的瀏覽器向台灣高鐵官網逐站查詢當天到發（v1.x 的方式）；官網不允許本站讀取時，改用本站每天兩次整理的檔案（交通部運輸資料流通服務平臺 TDX，或內建完整日）。'+(DATA.timetable.completeDailyDates?.length?'內建 '+DATA.timetable.completeDailyDates.length+' 個完整當日班表日期。':''),'source-note');for(const db of [DATA.timetable,...(activeDay?[activeDay]:[]),...(importedSnapshot?[importedSnapshot]:[])]){
+ paragraph(body,'當日班表：先由你的瀏覽器向台灣高鐵官網逐站查詢當天到發（v1.x 的方式）；官網不允許本站讀取時，由你的瀏覽器直接讀交通部運輸資料流通服務平臺（TDX）當天到發；再不行，用本站每天兩次整理的檔案（TDX 或內建完整日）。'+(DATA.timetable.completeDailyDates?.length?'內建 '+DATA.timetable.completeDailyDates.length+' 個完整當日班表日期。':''),'source-note');for(const db of [DATA.timetable,...(activeDay?[activeDay]:[]),...(importedSnapshot?[importedSnapshot]:[])]){
   paragraph(body,scheduleSummary({...db,sourceKind:db.trains[0]?.sourceKind})+`\n${db.trains.length} 筆班次記錄`,'source-note');
   externalLink(body,'時刻表原始來源',db.sourceURL);
  }
