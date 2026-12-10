@@ -1264,7 +1264,7 @@ async function thsrcPair(fetcher,date,a,b,time){
  const body=new URLSearchParams({SearchType:'R',Lang:'TW',StartStation:THSRC_CODES[a],EndStation:THSRC_CODES[b],OutWardSearchDate:slash,OutWardSearchTime:time.out,ReturnSearchDate:slash,ReturnSearchTime:time.back,DiscountType:''});
  let response;
  try{response=await fetcher(THSRC_BASE+'/TimeTable/Search',{method:'POST',body,credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(20000)});}
- catch(e){const x=Error(e?.name==='TimeoutError'?'官網回應逾時':'瀏覽器不允許本站讀取官網的查詢結果（跨網站讀取限制）');x.blocked=e?.name!=='TimeoutError';throw x;}
+ catch(e){const x=Error(e?.name==='TimeoutError'?'官網回應逾時':'瀏覽器沒有讀到官網的回應（多半是官網不允許其他網站讀取，也可能是網路中斷）');x.blocked=e?.name!=='TimeoutError';throw x;}
  if(!response.ok)throw Error('官網回應 HTTP '+response.status);
  let j;try{j=await response.json();}catch{throw Error('官網回應不是班表資料');}
  if(j?.success===false)throw Error('官網查詢未成功');

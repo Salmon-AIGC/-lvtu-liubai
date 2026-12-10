@@ -233,7 +233,7 @@ claude-share.available{display:inline-flex}
 .photo .acts span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .photo .acts .btn{flex:none}
 /* short cards (one-screen tablet board): keep the button inside, drop lines from the middle first */
-@container story (max-height:186px){.photo .cr{display:block;white-space:nowrap;text-overflow:ellipsis}.photo h3{font-size:17px;margin-top:0}.photo p{font-size:13px;-webkit-line-clamp:2;max-height:3.2em}}
+@container story (max-height:186px){.photo .cr{display:flex;white-space:nowrap;min-width:0}.photo .cr a:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis}.photo .cr a:last-child{flex:none}.photo h3{font-size:17px;margin-top:0}.photo p{font-size:13px;-webkit-line-clamp:2;max-height:3.2em}}
 @container story (max-height:150px){.photo p{-webkit-line-clamp:1;max-height:1.6em}}
 @container story (max-height:118px){.photo p{display:none}}
 .photo .acts span{font-size:13px;color:var(--muted);white-space:nowrap;font-family:var(--f-cjk)}
