@@ -1,0 +1,45 @@
+# 旅途留白 · 高鐵旅程模擬盤
+
+網址：https://salmon-aigc.github.io/-lvtu-liubai/
+
+這是「旅途留白」模擬盤的網站版。Claude 成品（artifact）的沙盒擋掉了四項功能，放到 GitHub Pages 這種一般 HTTPS 網站後就能使用：
+
+| 功能 | 在這個網站上 |
+| --- | --- |
+| 沿線天氣 | 瀏覽器直接向 Open-Meteo 取資料 |
+| 乘坐品質感測 | 走 HTTPS，按「啟用感測器」後讀取 devicemotion；iPhone 會先跳出動作感測授權 |
+| 離線快取 | 自己的 service worker（`tools/sw.template.js`），按「離線準備」下載核心與全線照片 |
+| 當日班表更新 | 改讀靜態檔 `api/timetable/<日期>.json`，由 GitHub Actions 每天產生 |
+
+本程式非台灣高鐵官方產品，列車位置均為依時刻表推估。
+
+## 當日班表
+
+GitHub Actions（`.github/workflows/pages.yml`）在每天台北時間 03:20 與 15:20，以及每次推送時重新部署：
+
+1. 把 `data.js` 內建、已核對過的完整營運日各寫成一個 `api/timetable/<日期>.json`。
+2. 向交通部運輸資料流通服務平臺（TDX）取今天和明天的高鐵每日時刻表，用 app 自己的轉換與檢查函式產生同格式的檔案。
+
+TDX 沒帶金鑰時只能少量匿名呼叫，不保證成功；失敗時那一天就不產生檔案，app 會自動改用內建時刻表。要穩定取得，請自己到 TDX 申請會員金鑰，再到這個儲存庫的 **Settings → Secrets and variables → Actions → New repository secret** 新增兩個 secret：
+
+- `TDX_CLIENT_ID`
+- `TDX_CLIENT_SECRET`
+
+新增後到 **Actions → Deploy to GitHub Pages → Run workflow** 手動跑一次即可。金鑰只存在 GitHub secrets 裡，不會寫進網站檔案。
+
+資料來源：交通部運輸資料流通服務平臺（TDX）、台灣高鐵。
+
+## 離線快取的設計
+
+- 照片放在不分版本的 `thsr-photos` 快取，部署新版不會清掉；只汰換目錄裡已移除或內容變了的照片。
+- service worker 只接管 app 核心檔與沿線照片。下載連結、`api/`、`health.txt` 和其他網站一律直接走網路。
+- 每個核心檔都以內容雜湊為參數下載，並比對 SHA-256 後才存入新版快取，避免 CDN 的舊檔被存在新版號底下。
+
+## 本機建置
+
+```
+node tools/fetch-timetable.mjs   # 可省略
+node tools/build.mjs             # 產生 _site/
+```
+
+照片出處與授權見 app 內「資料來源」及 `assets/scenery.json`。

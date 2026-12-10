@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<title>旅途留白 · 高鐵旅程模擬盤</title>
+<meta name="claude:search" content="旅途留白是高鐵乘客用的旅程顯示板，以行控中心路線模擬盤呈現全線列車依時刻表推估的位置。它依時刻表與兩切拋物線運動模型推估本列車的時速、位置與到站倒數，並提供運轉日誌、運行圖、沿線地圖、天氣、乘坐品質與風景照片。非台灣高鐵官方產品。">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#080B0F"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="description" content="高鐵之旅，留一點空白。行控中心風格的路線模擬盤：全線列車推估位置、本列車時速與到站倒數、運行圖與沿線風景。">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' blob: data:; connect-src 'self' wss: ws: https://api.open-meteo.com; font-src 'self' https://fonts.gstatic.com; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'self'">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="assets/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="assets/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Semi+Condensed:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="style.css">
+<script defer src="data.js"></script><script defer src="app.js"></script>
+</head>
+<body>
+<div id="loading"><svg viewBox="0 0 34 16" aria-hidden="true"><path d="M1 5H13M21 5H33M1 11H13M21 11H33" stroke="#EDF0F3" stroke-width="1.6" fill="none"/><path d="M13 3V7M21 3V7M13 9V13M21 9V13" stroke="#6FC6EC" stroke-width="1.6"/></svg><span>正在開啟路線模擬盤…</span><small>首次使用需有網路連線。</small></div>
+<main id="board" hidden>
+  <header class="top">
+    <div class="brand">
+      <svg viewBox="0 0 34 16" aria-hidden="true"><path d="M1 5H13M21 5H33M1 11H13M21 11H33" stroke="#EDF0F3" stroke-width="1.6" fill="none"/><path d="M13 3V7M21 3V7M13 9V13M21 9V13" stroke="#6FC6EC" stroke-width="1.6"/></svg>
+      <b>旅途留白</b><span class="ver">v2.0</span>
+    </div>
+    <span class="sep"></span>
+    <div class="trip">
+      <div class="trip-main"><span id="tripTitle">尚未建立行程</span><span class="chip" id="trust"><span class="lamp"></span><span id="trustText">旅程推估</span></span></div>
+      <div class="trip-sub" id="tripSub"><span>選擇日期與車次，或先試看 DEMO</span></div>
+    </div>
+    <div class="demo-bar" id="demoBar" hidden><span><b>DEMO</b>　合成時刻／測試時鐘，非真實班次</span><button class="btn small" id="exitDemo">離開示範</button></div>
+    <div class="top-r">
+      <button class="env" id="envBadge" type="button"><span class="lamp" id="envLamp"></span><span class="env-txt" id="envText"></span><span class="env-short" id="envShort"></span></button>
+      <div class="clock"><time class="num" id="clock">--:--:--</time><small id="clockDate"></small></div>
+      <button class="icon" id="settingsBtn" aria-label="設定與資料" title="設定與資料"><svg viewBox="0 0 20 20" fill="#B9C2CB" aria-hidden="true"><circle cx="4" cy="10" r="1.7"/><circle cx="10" cy="10" r="1.7"/><circle cx="16" cy="10" r="1.7"/></svg></button>
+      <claude-share></claude-share>
+    </div>
+  </header>
+
+  <section class="panel mimic" id="mimicPanel">
+    <div class="ph">
+      <h2>路線模擬盤</h2><span class="sub">南港—左營　348.8 km　雙線 12 站</span>
+      <span class="end">
+        <span class="counts" id="counts"></span>
+        <span class="lg"><i class="sw idle"></i>空閒</span>
+        <span class="lg"><i class="sw occ"></i>占用區段</span>
+        <span class="lg"><i class="sw own"></i>本列車</span>
+        <span class="est" id="mimicNote">依時刻表推估　非即時追蹤</span>
+      </span>
+    </div>
+    <div class="pb"><svg id="mimic" role="img" aria-label="路線模擬盤：全線 12 站雙線示意，顯示此刻依時刻表推估的列車位置"></svg></div>
+  </section>
+
+  <section class="panel cab" id="cab">
+    <div class="ph"><h2>駕駛室儀表</h2><span class="sub">推估　時刻表＋兩切拋物線模型</span>
+      <span class="end" id="calibrationNote"></span></div>
+    <div class="pb">
+      <div class="spd">
+        <div class="spd-read"><span class="spd-num num" id="speed">—</span><span class="spd-unit">km/h<small>時速推估</small></span></div>
+        <div class="phases" id="phase"><span>加速</span><span>巡航</span><span>減速</span><span>停車</span></div>
+        <svg class="tape" id="tape" aria-hidden="true"></svg>
+        <div class="aj"><span>加速度<b class="num" id="accel">—</b>m/s²</span><span>衝擊率<b class="num" id="jerk">—</b>m/s³</span></div>
+      </div>
+      <div class="nxt">
+        <span class="lbl" id="nextLabel">下一站</span>
+        <div class="nxt-name"><b id="nextName">—</b><span id="nextTime"></span></div>
+        <span class="lbl cd-l" id="countdownLabel">到站倒數</span>
+        <div class="cd"><span class="num" id="countdown">—</span><small id="remaining"></small></div>
+        <div class="exit-tip" id="exitTip" hidden></div>
+        <div class="trip-prog" id="tripProg"></div>
+      </div>
+      <button class="prof" id="curveBtn" type="button" aria-label="開啟區間速度曲線"><svg id="speedCurve" role="img" aria-label="本區間預測速度曲線"></svg></button>
+      <div class="cab-empty" id="cabEmpty" hidden>
+        <b>尚未建立行程</b><p>選擇日期與車次，或先試看 DEMO。模擬盤上的列車依今日時刻表推估。</p>
+        <div class="acts"><button class="btn primary" id="cabCreate">建立行程</button><button class="btn" id="cabDemo">試看 DEMO</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel log">
+    <div class="ph"><h2>運轉日誌</h2><span class="sub">到發・通過・校正・系統</span></div>
+    <div class="pb"><ul class="ev" id="events"></ul></div>
+  </section>
+
+  <section class="panel graph">
+    <div class="ph"><h2>運行圖</h2><span class="sub" id="graphSub">時間—里程</span><span class="end"><button class="seg-btn" id="graphRange" type="button">全日</button></span></div>
+    <div class="pb graph-box"><canvas id="graphBg" role="img" aria-label="運行圖：當日全部班次的時間與里程"></canvas><canvas id="graphFg" aria-hidden="true"></canvas></div>
+  </section>
+
+  <section class="panel photo">
+    <button class="figure" id="photoView" type="button" aria-label="放大照片與完整出處"><img id="storyImg" alt=""></button>
+    <div class="copy">
+      <div class="cat" id="storyCategory"></div>
+      <h3 id="storyTitle"></h3>
+      <p id="storyText"></p>
+      <div class="cr" id="storySource"></div>
+      <div class="acts"><span id="storyNext"></span><button class="btn small" id="newStory">換個驚喜</button></div>
+    </div>
+  </section>
+
+  <section class="panel map">
+    <div class="ph"><h2>沿線地圖</h2><span class="end">N ↑</span></div>
+    <div class="pb"><svg id="map" role="img" aria-label="臺灣高鐵路線與本列車推估位置"></svg><span class="osm">© OpenStreetMap</span></div>
+  </section>
+
+  <section class="panel ride" id="ride">
+    <div class="ph"><h2>乘坐品質</h2><span class="sub" id="rideSub">裝置振動</span><span class="end"><button class="btn ghost small" id="sensorDetail">詳情</button></span></div>
+    <div class="pb">
+      <div class="rd" id="rideLive"><span class="num" id="vibration">—</span><small>m/s²　aRMS</small><span class="verdict" id="rideVerdict"></span></div>
+      <div class="ride-state" id="sensorState"></div>
+      <div class="degr" id="rideBlocked" hidden><span class="hl"><span class="lamp y"></span>此環境無法使用動作感測器</span><p>Claude 成品的沙盒不提供 devicemotion。改用自架網站或加入主畫面的版本開啟，即可實測 aRMS 與 10 秒波形。</p></div>
+      <div class="wavebox"><canvas id="wave" aria-label="最近十秒的裝置振動"></canvas></div>
+      <div class="foot"><span id="waveScale">最近 10 秒</span><button class="btn ghost small" id="sensorBtn">啟用感測器</button></div>
+    </div>
+  </section>
+
+  <section class="panel link" id="link">
+    <div class="ph"><h2>連線品質</h2></div>
+    <div class="pb">
+      <div class="lk"><span class="num" id="rtt">—</span><small>ms 平均</small><span class="lk-state"><span class="lamp" id="netLamp"></span><span id="network">量測中</span></span></div>
+      <svg id="pingChart" role="img" aria-label="近期往返時間"></svg>
+      <div class="method"><span id="linkMethod"></span><span id="linkCount"></span></div>
+    </div>
+  </section>
+
+  <footer class="cmd">
+    <div class="grp">
+      <button class="btn primary" id="editTrip">編輯行程</button>
+      <button class="btn" id="anchorBtn"><span class="long">到站／發車</span>校正</button>
+      <button class="btn" id="pauseBtn">暫停推估</button>
+    </div>
+    <div class="status" id="sysStatus"></div>
+    <span class="spacer"></span>
+    <div class="grp">
+      <button class="btn hide-s" id="offlineBtn">離線準備</button>
+      <button class="btn hide-s" id="wakeBtn">保持醒屏</button>
+      <button class="btn ghost hide-s" id="sourcesBtn">資料來源</button>
+      <button class="btn show-s" id="moreBtn">更多</button>
+      <span id="version">v2.0.0</span>
+    </div>
+  </footer>
+</main>
+
+<dialog id="editor"><form id="tripForm">
+  <div class="dlg-h"><h1>建立／編輯行程</h1><span class="chip">時刻表自動帶入</span><button type="button" data-close class="btn ghost x" aria-label="關閉"><svg viewBox="0 0 20 20" width="18" height="18" stroke="#B9C2CB" stroke-width="1.6" aria-hidden="true"><path d="M4 4l12 12M16 4L4 16"/></svg></button></div>
+  <div class="dlg-b editor-b">
+    <div class="ed-left">
+      <p>選擇日期、車次與上下車站。班表由內建或當日資料自動帶入，每欄都可手動修正。</p>
+      <div class="fields">
+        <label class="field">乘車日期<input id="serviceDate" type="date" required></label>
+        <label class="field">車次<input id="trainNo" maxlength="24" placeholder="例如 1682" required inputmode="numeric"></label>
+      </div>
+      <div class="acts"><button type="button" class="btn" id="loadSchedule">依日期／車次帶入</button><button type="button" class="btn" id="useTermini" hidden>帶入此車次全程</button></div>
+      <p id="scheduleStatus" role="status" class="schedule-status"></p>
+      <div class="fields">
+        <label class="field">上車站<select id="origin"></select></label>
+        <label class="field">下車站<select id="destination"></select></label>
+        <label class="field">缺時刻時停站（秒）<input id="dwell" type="number" min="0" max="3600" value="120" required></label>
+        <label class="field">一般區間速度上限 km/h<input id="maxKmh" type="number" value="300" min="30" max="300"></label>
+      </div>
+      <div class="acts"><button type="button" class="btn ghost" id="importSchedule">匯入 TDX／版本化班表</button></div>
+    </div>
+    <div class="ed-right">
+      <div class="row"><span class="lbl">停靠站與到發時刻　跨日請選 +1 日</span><button type="button" class="btn small" id="addStop">＋ 加入停靠站</button></div>
+      <div class="stops-head"><span>車站</span><span>預定到站 / +日</span><span>預定發車 / +日</span><span>停站秒</span><span></span></div>
+      <div id="stopRows"></div>
+      <p class="fine">曲線依站間距離與到發時刻求解，峰值加速度比峰值減速度的絕對值高 0.1 m/s²。</p>
+    </div>
+    <div class="ed-foot">
+      <label class="check"><input id="confirmDwell" type="checkbox"> 我已核對以上到發時刻與停站秒數。</label>
+      <div id="formError" role="alert"></div>
+      <div id="review" hidden></div>
+      <div class="acts"><button type="button" class="btn" id="demoBtn">試看 DEMO</button><span class="spacer"></span><button type="submit" class="btn primary" id="reviewBtn">檢查與預覽 →</button><button type="button" id="startTrip" class="btn primary" hidden>確認，開始旅程</button></div>
+    </div>
+  </div>
+</form></dialog>
+<dialog id="infoDialog"><div class="dlg-h"><h1 id="infoTitle">資訊</h1><span class="chip" id="infoChip" hidden></span><button data-close class="btn ghost x" aria-label="關閉"><svg viewBox="0 0 20 20" width="18" height="18" stroke="#B9C2CB" stroke-width="1.6" aria-hidden="true"><path d="M4 4l12 12M16 4L4 16"/></svg></button></div><div class="dlg-b" id="infoBody"></div></dialog>
+<div id="toast" role="status" hidden></div>
+<input id="scheduleFile" type="file" accept="application/json,.json" hidden>
+<input id="importFile" type="file" accept="application/json,.json" hidden>
+</body>
+</html>
