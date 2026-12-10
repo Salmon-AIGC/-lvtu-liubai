@@ -1,6 +1,8 @@
 // Writes _site/api/timetable/<date>.json, the files the app reads for 當日班表更新.
 // 1. Every complete service day already verified inside data.js is written out as-is.
-// 2. Today and tomorrow (Asia/Taipei) are fetched from 交通部運輸資料流通服務平臺 (TDX)
+// 2. Today and tomorrow (Asia/Taipei) are asked first of 台灣高鐵官網 itself, station pair by
+//    station pair (tools/thsrc-boards.mjs), the way v1.x built its day. A day that can't be
+//    rebuilt from the official site is fetched from 交通部運輸資料流通服務平臺 (TDX)
 //    THSR DailyTimetable. With repository secrets TDX_CLIENT_ID and TDX_CLIENT_SECRET the
 //    request carries a token; without them it is tried once as an anonymous request.
 //    Any failure leaves that day out, and the app falls back to its built-in timetable.
@@ -8,6 +10,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';
+import { fetchThsrcDay } from './thsrc-boards.mjs';
 
 const root = new URL('..', import.meta.url).pathname;
 const dir = join(root, '_site', 'api', 'timetable');
@@ -16,7 +19,7 @@ mkdirSync(dir, { recursive: true });
 const appSrc = readFileSync(join(root, 'app.js'), 'utf8');
 const start = appSrc.indexOf('"use strict";'), end = appSrc.indexOf('// app\nconst $=');
 if (start < 0 || end < 0) throw new Error('cannot locate the app core in app.js');
-const core = vm.runInNewContext(`(()=>{${appSrc.slice(start, end)}\nreturn {importTDX,validateServiceDay};})()`, { URL, URLSearchParams, AbortController, setTimeout, clearTimeout, performance, TextEncoder, crypto: globalThis.crypto });
+const core = vm.runInNewContext(`(()=>{${appSrc.slice(start, end)}\nreturn {importTDX,validateServiceDay,normalizeTrainNo};})()`, { URL, URLSearchParams, AbortController, setTimeout, clearTimeout, performance, TextEncoder, crypto: globalThis.crypto });
 
 const ctx = { window: {} };
 vm.runInNewContext(readFileSync(join(root, 'data.js'), 'utf8'), ctx);
@@ -59,7 +62,17 @@ if (id && secret) {
   } catch (e) { console.log('TDX: sign-in failed (' + e.message + '); trying without a token'); }
 } else console.log('TDX: no repository secrets; trying without a token');
 
+const done = new Set();
 for (const date of dates) {
+  try {
+    const snap = await fetchThsrcDay(date, { normalizeTrainNo: core.normalizeTrainNo });
+    save(date, JSON.parse(JSON.stringify(snap)));
+    done.add(date);
+    console.log(`THSRC ${date}: ${snap.trains.length} trains written`);
+  } catch (e) { console.log(`THSRC ${date}: not used (${e.message}); trying TDX`); }
+}
+
+for (const date of dates.filter(d => !done.has(d))) {
   try {
     const url = `https://tdx.transportdata.tw/api/basic/v2/Rail/THSR/DailyTimetable/TrainDate/${date}?%24format=JSON`;
     const r = await fetch(url, { headers: { Accept: 'application/json', ...auth }, signal: AbortSignal.timeout(30000) });

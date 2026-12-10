@@ -12,7 +12,11 @@ function detectEnvironment(g=globalThis){
   kind:artifact?'artifact':'self',
   label:artifact?'Claude 成品':'自架網站',
   // Inside the artifact sandbox these are unavailable by design (no other hosts, no SW, no sensors).
-  websocket:false,
+  // v2.1: a static host (GitHub Pages) has no WebSocket server. The round trip is then measured
+  // over HTTP against this site's own health.txt, which is the native probe here, not a fallback.
+  // A page served next to a WebSocket echo endpoint can name it in <meta name="network-probe-ws">.
+  wsUrl:(()=>{try{const u=g.document?.querySelector('meta[name="network-probe-ws"]')?.content||'';return /^wss:\/\//.test(u)?u:'';}catch{return '';}})(),
+  get websocket(){return !artifact&&!!this.wsUrl;},
   weather:!artifact,
   serviceWorker:!artifact&&secure&&!!g.navigator?.serviceWorker,
   motion:!artifact&&typeof g.DeviceMotionEvent==='function',
@@ -130,6 +134,7 @@ function risingPhase(t, h, peak, firstHalf) {
 
 function sampleMotion(profile, timeSeconds) {
   if (!profile.valid) return {valid: false, reason: profile.reason};
+  if (profile.table) return Number.isFinite(timeSeconds) ? sampleZoned(profile, timeSeconds) : (()=>{throw new RangeError('invalid sample time');})();
   if (!Number.isFinite(timeSeconds)) throw new RangeError('invalid sample time');
   const {D, T, vPeakMps: v, tAccel, tBrake} = profile, t = timeSeconds;
   let state;
@@ -148,6 +153,83 @@ function sampleMotion(profile, timeSeconds) {
   const positionMeters = Math.max(0, Math.min(D, state.x));
   return {valid: true, positionMeters, estimatedKmh: Math.max(0, state.v*3.6),
     progress: positionMeters/D, accelerationMps2: state.a, jerkMps3: state.j};
+}
+
+// core/zoned-kinematics (v2.1)
+// Line-speed zones by reference chainage. Nangang–Banqiao runs underground with a
+// design operating maximum of 130 km/h; the line surfaces a few km west of Banqiao
+// (portal position approximate). Elsewhere the operating maximum is 300 km/h.
+// Traction follows a constant-power curve of a loaded 700T set; braking uses a
+// comfortable service rate. Slack in the timetable is absorbed by cruising lower,
+// so slow timetables never show 300 km/h.
+const LINE_ZONES=Object.freeze([{fromKm:-1,toKm:19.6,kmh:130,label:'台北地下段（南港–板橋）'}]);
+const TRAIN={startAccel:.55,powerPerMass:21,resistA:.006,resistC:.0000145,serviceBrake:.45,maxCoastSeconds:240};
+function zoneCapMps(km){let cap=Infinity;for(const z of LINE_ZONES)if(km>=z.fromKm&&km<=z.toKm)cap=Math.min(cap,z.kmh/3.6);return cap;}
+function tractionMps2(v){return Math.max(.02,Math.min(TRAIN.startAccel,TRAIN.powerPerMass/Math.max(v,1))-TRAIN.resistA-TRAIN.resistC*v*v);}
+function coastMps2(v){return TRAIN.resistA+TRAIN.resistC*v*v;}
+// Accelerate to the cruise speed (never above a zone's cap), hold it, and from
+// coastIndex on let the train roll (up to four minutes, then hold) after it has
+// reached that speed, then brake.
+function zonedPass(fromKm,toKm,cruise,coastIndex=Infinity){
+ const D=Math.abs(toKm-fromKm)*1000,n=Math.max(24,Math.ceil(D/100)),dx=D/n,dir=Math.sign(toKm-fromKm)||1;
+ const lim=new Float64Array(n+1),v=new Float64Array(n+1);
+ for(let i=0;i<=n;i++)lim[i]=Math.min(cruise,zoneCapMps(fromKm+dir*i*dx/1000));
+ lim[0]=0;lim[n]=0;v[0]=0;let coasting=false,coastT=0,hold=Infinity;
+ for(let i=0;i<n;i++){
+  if(!coasting&&hold===Infinity&&i>=coastIndex&&v[i]>=.995*lim[i]&&v[i]>0)coasting=true;
+  let next;
+  if(coasting){next=Math.sqrt(Math.max(1,v[i]*v[i]-2*coastMps2(v[i])*dx));coastT+=2*dx/(v[i]+next);if(coastT>=TRAIN.maxCoastSeconds){coasting=false;hold=next;}}
+  else next=Math.min(hold,Math.sqrt(v[i]*v[i]+2*tractionMps2(v[i])*dx));
+  v[i+1]=Math.min(lim[i+1],next);
+ }
+ for(let i=n;i>0;i--)v[i-1]=Math.min(v[i-1],Math.sqrt(v[i]*v[i]+2*TRAIN.serviceBrake*dx));
+ const t=new Float64Array(n+1);for(let i=0;i<n;i++)t[i+1]=t[i]+dx/Math.max(.05,(v[i]+v[i+1])/2);
+ return {D,n,dx,v,t,T:t[n]};
+}
+const zonedCache=new Map();
+function solveZonedMotion(fromKm,toKm,travelSeconds,opts=MODEL_DEFAULTS){
+ const cap=speedLimit(opts),T=travelSeconds,key=fromKm.toFixed(3)+'|'+toKm.toFixed(3)+'|'+T+'|'+cap.toFixed(3);
+ if(zonedCache.has(key))return zonedCache.get(key);
+ let result,best=null;
+ const fastest=zonedPass(fromKm,toKm,cap);
+ if(!(fastest.D>0)||!(T>0))result={valid:false,reason:'INVALID'};
+ else if(fastest.T>T*1.0005)result={valid:false,reason:'SPEED_LIMIT_INFEASIBLE',minSeconds:fastest.T};
+ else{
+  // Drivers use timetable slack by coasting from line speed first, and only
+  // cruise lower when even early coasting would arrive ahead of time.
+  const maxCoast=zonedPass(fromKm,toKm,cap,0);
+  if(maxCoast.T>=T){let lo=0,hi=fastest.n;best=fastest;for(let i=0;i<30&&hi-lo>1;i++){const mid=(lo+hi)>>1,p=zonedPass(fromKm,toKm,cap,mid);if(p.T>T)lo=mid;else{hi=mid;best=p;}}}
+  else if(zonedPass(fromKm,toKm,4,0).T>=T){let lo=4,hi=cap;best=maxCoast;for(let i=0;i<34;i++){const mid=(lo+hi)/2,p=zonedPass(fromKm,toKm,mid,0);if(p.T>T)lo=mid;else{hi=mid;best=p;}}}
+  if(!best)result={valid:false,reason:'TOO_SLOW',minSeconds:fastest.T};
+  else{
+   const scale=T/best.T,t=best.t.map(x=>x*scale),v=best.v.map(x=>x/scale),x=Array.from({length:best.n+1},(_,i)=>i*best.dx);
+   const a=new Float64Array(best.n+1);for(let i=0;i<best.n;i++)a[i]=(v[i+1]-v[i])/Math.max(1e-6,t[i+1]-t[i]);a[best.n]=a[best.n-1];
+   let peak=0,amax=0,bmax=0;for(let i=0;i<=best.n;i++){peak=Math.max(peak,v[i]);amax=Math.max(amax,a[i]);bmax=Math.max(bmax,-a[i]);}
+   let tAccel=T,tBrake=0;for(let i=1;i<=best.n;i++)if(a[i]<.02&&v[i]>.6*peak){tAccel=t[i];break;}
+   for(let i=best.n-1;i>0;i--)if(a[i]>-.02&&v[i]>.6*peak){tBrake=T-t[i+1];break;}
+   const profile={valid:true,kind:'ZONED_ESTIMATE',D:best.D,T,vPeakMps:peak,a:amax,b:bmax,table:{t,x,v,a},tAccel,tBrake,tCruise:Math.max(0,T-tAccel-tBrake),
+    tractionJerkMps3:0,brakingJerkMps3:0,jerkRelaxed:false,speedLimitExceeded:false,minSeconds:fastest.T,
+    zoneLimited:LINE_ZONES.some(z=>Math.max(z.fromKm,Math.min(fromKm,toKm))<Math.min(z.toKm,Math.max(fromKm,toKm)))};
+   let jt=0,jb=0;for(let s=1;s<T-1;s+=1){const j=sampleZoned(profile,s).jerkMps3;if(j>0)jt=Math.max(jt,j);else jb=Math.max(jb,-j);}
+   profile.tractionJerkMps3=jt;profile.brakingJerkMps3=jb;result=profile;}
+ }
+ if(zonedCache.size>4000)zonedCache.clear();zonedCache.set(key,result);return result;
+}
+function zonedIndex(tab,t){let lo=0,hi=tab.t.length-1;while(hi-lo>1){const m=(lo+hi)>>1;if(tab.t[m]<=t)lo=m;else hi=m;}return lo;}
+function zonedAccel(tab,t){const i=zonedIndex(tab,Math.max(0,Math.min(tab.t.at(-1),t)));return tab.a[i];}
+function sampleZoned(profile,time){
+ const tab=profile.table,T=profile.T;
+ if(time<=0||time>=T)return {valid:true,positionMeters:time<=0?0:profile.D,estimatedKmh:0,progress:time<=0?0:1,accelerationMps2:0,jerkMps3:0};
+ const i=zonedIndex(tab,time),q=(time-tab.t[i])/Math.max(1e-9,tab.t[i+1]-tab.t[i]);
+ const v=tab.v[i]+q*(tab.v[i+1]-tab.v[i]),x=tab.x[i]+(time-tab.t[i])*(tab.v[i]+v)/2;
+ const a=tab.a[i],j=(zonedAccel(tab,time+1)-zonedAccel(tab,time-1))/2;
+ const pos=Math.max(0,Math.min(profile.D,x));
+ return {valid:true,positionMeters:pos,estimatedKmh:Math.max(0,v*3.6),progress:pos/profile.D,accelerationMps2:a,jerkMps3:j};
+}
+function solveSegment(fromKm,toKm,travelSeconds,opts=MODEL_DEFAULTS){
+ const z=solveZonedMotion(fromKm,toKm,travelSeconds,opts);
+ if(z.valid)return z;
+ return solveMotion(Math.abs(toKm-fromKm)*1000,travelSeconds,opts);
 }
 
 function tripDistanceProgress(startChainageKm, endChainageKm, currentChainageKm) {
@@ -224,7 +306,7 @@ function compileTrip(raw,stations,corrections=[]){
   if(T<=0)throw Error(to.labelZhTW+'到站 '+hhmmss(to.arr)+' 必須晚於'+from.labelZhTW+'發車 '+hhmmss(from.dep)+'。請核對日期與時刻。');
   const allowOverspeed=from.dep!==from.plannedDep||to.arr!==to.plannedArr||
    raw.stops[i].fieldSource?.departure==='ticket_manual'||raw.stops[i+1].fieldSource?.arrival==='ticket_manual';
-  const profile=solveMotion(Math.abs(to.referenceChainageKm-from.referenceChainageKm)*1000,T,{...opts,allowOverspeed,relaxJerk:true});
+  const profile=solveSegment(from.referenceChainageKm,to.referenceChainageKm,T,{...opts,allowOverspeed,relaxJerk:true});
   if(!profile.valid)throw Error(`${from.labelZhTW}→${to.labelZhTW}：這段時刻無法在設定的速度上限內行駛，請核對到發時刻。`);
   segments.push({from,to,profile});
  }
@@ -304,7 +386,7 @@ function evaluateTrip(trip,wallNow,control={}){
     const sample=sampleMotion(seg.profile,(now-seg.from.dep)/1000);
     accelerationMps2=sample.accelerationMps2;jerkMps3=sample.jerkMps3;segment=seg;
     km=seg.from.referenceChainageKm+trip.dir*sample.positionMeters/1000;speed=sample.estimatedKmh;state='running';recent=seg.from;next=seg.to;
-    const t=(now-seg.from.dep)/1000;phase=t<seg.profile.tAccel?'推估加速':t<seg.profile.tAccel+seg.profile.tCruise?'推估巡航':'推估減速';break;
+    const t=(now-seg.from.dep)/1000;phase=seg.profile.table?(sample.accelerationMps2>.02?'推估加速':sample.accelerationMps2<-.25?'推估減速':sample.accelerationMps2<-.02?'推估惰行':'推估巡航'):t<seg.profile.tAccel?'推估加速':t<seg.profile.tAccel+seg.profile.tCruise?'推估巡航':'推估減速';break;
    }
    if(seg.to.dep!==null&&now>=seg.to.arr&&now<seg.to.dep){km=seg.to.referenceChainageKm;state='dwell';recent=seg.to;next=trip.stops[trip.stops.indexOf(seg.to)+1];phase='預定站內候車・非實際到站判定';break;}
   }
@@ -364,7 +446,7 @@ function compileFleetTrain(no,train,date,byId){
  for(let i=0;i<stops.length-1;i++){
   const a=stops[i],b=stops[i+1],D=Math.abs(b.km-a.km)*1000,T=(b.arr-a.dep)/1000;
   if(!(D>0&&T>0))return null;
-  let profile;try{profile=solveMotion(D,T,{...MODEL_DEFAULTS,relaxJerk:true,allowOverspeed:true});}catch{profile={valid:false};}
+  let profile;try{profile=solveSegment(a.km,b.km,T,{...MODEL_DEFAULTS,relaxJerk:true,allowOverspeed:true});}catch{profile={valid:false};}
   segs.push({a,b,profile,sign:Math.sign(b.km-a.km)});
  }
  const dir=train.direction==='northbound'||stops.at(-1).km<stops[0].km?'N':'S';
@@ -544,7 +626,8 @@ function nextPhotoTrigger(km,random=Math.random) {
 class MotionPipeline {
  constructor(){this.state='idle';this.enabled=false;this.rawTimes=[];this.data=[];this.lastEvent=null;this.previous=null;this.previousVector=null;this.warmUntil=0;this.rejected=0;this.received=0;this.fallback=false;this.resetFilters();}
  resetFilters(){this.hp=[0,0,0];this.lp=[0,0,0];this.input=[0,0,0];this.nextGrid=null;this.previous=null;this.previousVector=null;}
- warm(now){this.data=[];this.resetFilters();this.warmUntil=now+5000;}
+ warm(now){this.data=[];this.resetFilters();this.warmUntil=now+5000;this.settleUntil=0;}
+ touch(now,ms=600){this.touchUntil=Math.max(this.touchUntil||0,now+ms);}
  feed(event,t){
   if(!this.enabled||this.state==='background')return;
   if(this.lastEvent!==null&&t<=this.lastEvent){this.rejected++;return;}
@@ -553,22 +636,27 @@ class MotionPipeline {
   const gravity=vec(event.accelerationIncludingGravity),linear=vec(event.acceleration);let value=linear||gravity;
   if(!value){this.rejected++;return;}this.fallback=!linear;
   const rr=event.rotationRate;const rot=rr&&[rr.alpha,rr.beta,rr.gamma].every(x=>typeof x==='number'&&Number.isFinite(x))?Math.hypot(rr.alpha,rr.beta,rr.gamma):null;
-  if(oldT===null||t-oldT>500||(this.previous&&t-this.previous.t>500)){this.warm(t);this.previous={t,value,rot};this.nextGrid=t+40;return;}
+  // v2.1: iPadOS can hold back devicemotion while a finger scrolls or taps. A short gap
+  // restarts the filters only; the ten-second window keeps its data, so touching the
+  // screen no longer drops the reading back to a five-second warm-up.
+  if(oldT===null||t-oldT>15000){this.warm(t);this.previous={t,value,rot};this.nextGrid=t+40;return;}
+  if(t-oldT>500||(this.previous&&t-this.previous.t>500)){this.resetFilters();this.settleUntil=t+1200;this.previous={t,value,rot};this.nextGrid=t+40;return;}
   if(!this.previous){this.previous={t,value,rot};this.nextGrid=t+40;return;}
   const prev=this.previous;
   while(this.nextGrid<=t){const at=this.nextGrid,q=(at-prev.t)/(t-prev.t),v=value.map((x,i)=>prev.value[i]+q*(x-prev.value[i]));const dt=.04,alpha=(1/(2*Math.PI*1.5))/(1/(2*Math.PI*1.5)+dt),beta=dt/(1/(2*Math.PI*8)+dt);
    const filtered=v.map((x,i)=>{this.hp[i]=alpha*(this.hp[i]+x-this.input[i]);this.input[i]=x;this.lp[i]+=beta*(this.hp[i]-this.lp[i]);return this.lp[i];});
    let jerk=null;if(this.previousVector)jerk=Math.hypot(...filtered.map((x,i)=>(x-this.previousVector[i])/dt));
    this.previousVector=filtered;
-   if(at>=this.warmUntil)this.data.push({t:at,acc:Math.hypot(...filtered),rot,jerk,fallback:!linear});
+   if(at>=this.warmUntil&&at>=(this.settleUntil||0)&&!(at<this.touchUntil))this.data.push({t:at,acc:Math.hypot(...filtered),rot,jerk,fallback:!linear});
    this.nextGrid+=40;
   }
   this.previous={t,value,rot};this.data=this.data.filter(x=>x.t>t-60000);
  }
  metrics(now){
   let state=this.state;
-  if(this.enabled&&state!=='background')state=this.lastEvent===null?'waiting':now-this.lastEvent>2000?'missing':now<this.warmUntil?'warming':this.data.some(x=>now-x.t<2000)?'measuring':'waiting';
-  const window=this.data.filter(x=>x.t>now-10000),fresh=['measuring'].includes(state);
+  if(this.enabled&&state!=='background')state=this.lastEvent===null?'waiting':now-this.lastEvent>4000&&!(now<this.touchUntil+4000)?'missing':now<this.warmUntil?'warming':this.data.some(x=>now-x.t<(now<this.touchUntil+1500?12000:3000))?'measuring':'waiting';
+  const ref=now<this.touchUntil+1500&&this.data.length?Math.min(now,this.data.at(-1).t):now;
+  const window=this.data.filter(x=>x.t>ref-10000),fresh=['measuring'].includes(state);
   const rms=key=>{const a=window.filter(x=>Number.isFinite(x[key]));return a.length?Math.sqrt(a.reduce((s,x)=>s+x[key]**2,0)/a.length):null;};
   const accel=fresh?rms('acc'):null,rot=fresh?rms('rot'):null,jerk=fresh?rms('jerk'):null;
   const times=this.rawTimes.filter(t=>t>now-10000),hz=times.length>1?(times.length-1)*1000/(times.at(-1)-times[0]):0;
@@ -605,7 +693,9 @@ function normalizePreferences(value={},stationIds,strict=false){
   const n=Object.hasOwn(value.exitTipsByStation||{},id)?value.exitTipsByStation[id]:(EXIT_DEFAULTS[id]??null);
   if(n!==null&&(!Number.isInteger(n)||n<1||n>=total)){if(strict)throw Error(id+'：請輸入空白或 1–'+(total-1)+' 整數');tips[id]=null;}else tips[id]=n;
  }
- return {saveData:value.saveData===true,lowPower:value.lowPower===true,carriageCount:total,exitTipsByStation:tips};
+ // v2.1: the two default exit tips are filled in once for settings saved before they existed.
+ if(value.exitDefaultsVersion!==21)for(const [id,car] of Object.entries(EXIT_DEFAULTS))if(Object.hasOwn(tips,id)&&tips[id]===null&&car<total)tips[id]=car;
+ return {saveData:value.saveData===true,lowPower:value.lowPower===true,carriageCount:total,exitTipsByStation:tips,exitDefaultsVersion:21};
 }
 function exitTipFor(settings,stationId){const n=settings.exitTipsByStation?.[stationId];return Number.isInteger(n)&&n>=1&&n<settings.carriageCount?[n,n+1]:null;}
 
@@ -983,7 +1073,7 @@ class SocketNetworkMonitor {
  }
  connect(){
   if(!this.enabled)return;if(this.env.navigator?.onLine===false){this.offline();return;}let ws;
-  try{const u=new URL('./network-ws',this.env.location.href);u.protocol=u.protocol==='https:'?'wss:':'ws:';ws=new this.env.WebSocket(u.href);this.socket=ws;}catch{this.fail('無法建立 WebSocket');this.schedule();return;}
+  try{ws=new this.env.WebSocket(ENV.wsUrl);this.socket=ws;}catch{this.fail('無法建立 WebSocket');this.schedule();return;}
   this.connectTimer=this.env.setTimeout(()=>{if(this.socket!==ws||ws.readyState===1)return;this.socket=null;ws.close();this.fail('WebSocket 建連逾時');this.schedule();},10000);
   ws.onopen=()=>{if(this.socket!==ws)return;this.env.clearTimeout(this.connectTimer);this.tick();};
   ws.onmessage=e=>{if(this.socket!==ws||!this.pending)return;let message;try{message=JSON.parse(e.data);}catch{return;}const p=this.pending;if(message?.id!==p.id)return;this.env.clearTimeout(p.timer);this.pending=null;const elapsed=this.clock()-p.started;
@@ -1423,18 +1513,19 @@ const LEVEL_TEXT={GOOD:'良好',FAIR:'普通',SLOW:'不佳',POOR:'糟糕',CHECKI
 function renderNetwork(){
  const state=net.state(),n=net.samples.length;
  const caption=state.level==='OFFLINE'?networkCaption(state):n===1?'量測中（第 1 次）':LEVEL_TEXT[state.level]||state.level;
- set('network',caption);
+ set('network',state.level==='OFFLINE'||state.level==='CHECKING'||n===1?caption:'網路'+caption);
  set('rtt',net.rtt==null?'—':net.rtt<10?net.rtt.toFixed(1):String(Math.round(net.rtt)));
  $('netLamp').className='lamp '+({GOOD:'g',FAIR:'y',SLOW:'y',POOR:'r',OFFLINE:'r'}[state.level]||'');
  set('linkMethod',ENV.websocket?'WebSocket 往返　每 5 秒':'HTTP 往返 health.txt　每 5 秒');
  set('linkCount',n?'近 '+n+' 次':'');
  const key=net.samples.map(s=>s.at).join(',')+state.level+$('pingChart').clientWidth;if(key===lastPingKey)return;lastPingKey=key;
  const svg=$('pingChart'),W=Math.max(60,svg.clientWidth),H=Math.max(30,svg.clientHeight);svg.setAttribute('viewBox',`0 0 ${W} ${H}`);svg.replaceChildren();
- const vals=net.samples.slice(-5).map(s=>s.ms),max=Math.max(50,...vals)*1.15,bw=(W-8*4)/5;
- for(let i=0;i<5;i++){const v=vals[i-(5-vals.length)],x=i*(bw+8);
-  if(v==null){svg.append(svgNode('rect',{x,y:H-2,width:bw,height:2,fill:MC.rule2}));continue;}
-  const h=Math.max(2,v/max*(H-4));svg.append(svgNode('rect',{x,y:H-h,width:bw,height:h,rx:1,fill:i===4?MC.ink2:MC.track}));}
- if(net.rtt!=null){const y=H-net.rtt/max*(H-4);svg.append(svgNode('line',{x1:0,x2:W,y1:y,y2:y,stroke:MC.green,'stroke-width':1,'stroke-dasharray':'3 3'}));}
+ // v2.1: a small sparkline in the header, as in v1.x.
+ const vals=net.samples.slice(-5).map(s=>s.ms),max=Math.max(60,...vals)*1.2,step=(W-6)/4,col={g:MC.green,y:MC.yellow,r:MC.red}[$('netLamp').className.slice(5)]||MC.faint;
+ svg.append(svgNode('line',{x1:0,x2:W,y1:H-1,y2:H-1,stroke:MC.rule2,'stroke-width':1}));
+ if(vals.length){const off=5-vals.length,pts=vals.map((v,i)=>[3+(i+off)*step,H-3-v/max*(H-6)]);
+  if(pts.length>1)svg.append(svgNode('polyline',{points:pts.map(p=>p.map(x=>x.toFixed(1)).join(',')).join(' '),fill:'none',stroke:col,'stroke-width':1.6,'stroke-linejoin':'round','stroke-linecap':'round'}));
+  const last=pts.at(-1);svg.append(svgNode('circle',{cx:last[0],cy:last[1],r:2.4,fill:col}));}
  svg.setAttribute('aria-label',vals.length?'最近 '+vals.length+' 次往返（由舊到新） '+vals.map(v=>v.toFixed(1)).join('、')+' 毫秒':'近期往返，尚無有效樣本');
 }
 
@@ -1514,7 +1605,7 @@ function renderCab(v,now){
  if(!t){set('speed','—');set('calibrationNote','');return;}
  const paused=app.control.pausedAt!=null;
  set('speed',v.speed===null?'—':Math.round(v.speed));
- const ix=paused?-1:/加速/.test(v.phase)?0:/巡航/.test(v.phase)?1:/減速/.test(v.phase)?2:3;
+ const ix=paused?-1:/加速/.test(v.phase)?0:/巡航|惰行/.test(v.phase)?1:/減速/.test(v.phase)?2:3;
  [...$('phase').children].forEach((e,i)=>e.classList.toggle('on',i===ix));
  set('accel',signed(v.accelerationMps2,2));set('jerk',signed(v.jerkMps3,3));
  if(!tapeState||tapeState.w!==Math.round($('tape').clientWidth)||tapeState.max!==(app.raw?.model?.maxKmh??300))tapeState=buildTape();
@@ -1524,9 +1615,9 @@ function renderCab(v,now){
  else if(v.state==='before'){set('nextLabel','始發站');set('nextName',t.origin.labelZhTW);setHTML('nextTime',`表定發車 <span class="num">${hhmmss(t.start)}</span>`);set('countdownLabel','距發車');set('countdown',clockText(t.start-(app.control.pausedAt??now)));set('remaining','');}
  else if(v.state==='dwell'){set('nextLabel','停靠中');set('nextName',v.recent.labelZhTW);setHTML('nextTime',`${v.recent.estimatedDeparture?'推估':'表定'}發車 <span class="num">${hhmmss(v.recent.dep)}</span>`);set('countdownLabel','距發車');set('countdown',clockText(v.recent.dep-(app.control.pausedAt??now)));setHTML('remaining',v.next?`下一站 ${esc(v.next.labelZhTW)}`:'');}
  else{set('nextLabel','下一站');set('nextName',v.next.labelZhTW);setHTML('nextTime',`${est(v.next)} <span class="num">${hhmmss(v.eta)}</span>`);set('countdownLabel','到站倒數');set('countdown',clockText(v.remainingMs));setHTML('remaining',`剩 <span class="num">${Math.abs(v.next.referenceChainageKm-v.km).toFixed(1)}</span> km`);}
- const tipStation=v.state==='dwell'||v.state==='after'?null:v.state==='before'?null:v.next;
- const tip=tipStation&&tipStation.id===t.destination.id?exitTipFor(app.settings,tipStation.id):null;
- $('exitTip').hidden=!tip;if(tip)set('exitTip',`出口　第 ${tip[0]}–${tip[1]} 車`);
+ // v2.1: the destination's exit tip stays visible for the whole trip, as in v1.x.
+ const tip=v.state==='after'?null:exitTipFor(app.settings,t.destination.id);
+ $('exitTip').hidden=!tip;if(tip)setHTML('exitTip',`<span class="lbl">出口提示</span>${esc(t.destination.labelZhTW)} <b class="num">${tip[0]}-${tip[1]}</b> 車之間`);
  const done=t.distanceKm*v.progress,key=t.stops.map(s=>s.id).join()+t.distanceKm;
  if(progressKey!==key){progressKey=key;const o=t.origin.referenceChainageKm;setHTML('tripProg',`<div class="bar"><i id="progFill"></i>${t.stops.map(s=>`<u style="left:${(Math.abs(s.referenceChainageKm-o)/t.distanceKm*100).toFixed(2)}%"></u>`).join('')}</div><div class="row"><span>全程 <span class="num" id="progPct"></span>%</span><span><span class="num" id="progKm"></span> / ${t.distanceKm.toFixed(1)} km</span><span>時刻 <span class="num" id="progTime"></span>%</span></div>`);}
  $('progFill').style.width=(v.progress*100).toFixed(2)+'%';set('progPct',(v.progress*100).toFixed(1));set('progKm',done.toFixed(1));set('progTime',(v.timeProgress*100).toFixed(1));
@@ -1555,8 +1646,6 @@ function renderHeader(v){
  $('anchorBtn').disabled=!t||app.demo;$('pauseBtn').disabled=!t;$('curveBtn').disabled=!t;
  set('pauseBtn',paused?'繼續推估':'暫停推估');set('editTrip',t?'編輯行程':'建立行程');
  const limits=environmentLimits(ENV);
- $('envLamp').className='lamp '+(limits.length?'y':'g');
- set('envText',ENV.label+'　'+(limits.length?limits.length+' 項功能受限':'全部功能可用'));set('envShort',limits.length?'受限環境':'完整功能');
  const swShort=app.swState==='核心快取就緒'?'已就緒':app.swState.startsWith('下載未完成')?'未完成':'準備中';
  const offline=ENV.serviceWorker?`<span title="${esc(app.swState)}">離線核心 <b>${swShort}</b>${offlinePhotos.count?'　照片 '+offlinePhotos.count+' / '+DATA.photos.length:''}</span>`:'<span>離線快取 <b>託管環境不提供</b></span>';
  const wake=!navigator.wakeLock?.request?'<span>保持醒屏 <b>此環境不支援</b></span>':`<span>保持醒屏 <b>${wakeLock?'開啟':app.wakeError?'未能啟用':'關閉'}</b></span>`;
@@ -1766,10 +1855,15 @@ function showCurve(){
   body.append(chart);
   const axis=elem('div',null,'row fine');axis.append(elem('span','發車 '+hhmmss(seg.from.dep)),elem('span','預測峰值 '+(p.vPeakMps*3.6).toFixed(1)+' km/h'),elem('span','抵達 '+hhmmss(seg.to.arr)));body.append(axis);
   const cmp=elem('div',null,'cmp');
-  for(const [l,val] of [['峰值加速度',('+'+p.a.toFixed(3))+' m/s²'],['峰值減速度','−'+p.b.toFixed(3)+' m/s²'],['巡航',Math.round(p.tCruise)+' 秒']]){const c=elem('div');c.append(elem('span',l,'lbl'),elem('b',val));cmp.append(c);}
+  for(const [l,val] of [['峰值加速度',('+'+p.a.toFixed(3))+' m/s²'],['峰值減速度','−'+p.b.toFixed(3)+' m/s²'],[p.table?'巡航與惰行':'巡航',Math.round(p.tCruise)+' 秒']]){const c=elem('div');c.append(elem('span',l,'lbl'),elem('b',val));cmp.append(c);}
   body.append(cmp);
+  if(p.table){
+   paragraph(body,'本區間以表定時刻推算：最快可行 '+Math.ceil(p.minSeconds)+' 秒，表定 '+Math.round(p.T)+' 秒，多出的時間用惰行與較低的巡航速度吸收，所以不一定會開到 300 km/h。');
+   paragraph(body,'模型依 700T 的恆功率牽引特性加速，常用煞車約 0.45 m/s²。'+(p.zoneLimited?'南港到板橋的台北地下段設計營運最高約 130 km/h，本段經過這一段。':'營運最高 300 km/h。'));
+  }else{
   paragraph(body,'牽引 jerk 峰值 '+p.tractionJerkMps3.toFixed(3)+' m/s³，煞車 jerk 峰值 '+p.brakingJerkMps3.toFixed(3)+' m/s³（絕對值）。本區間最短可行時間 '+Math.ceil(p.minSeconds)+' 秒，表定 '+Math.round(p.T)+' 秒。');
   paragraph(body,'加速與減速各用兩段相切拋物線。中點的速度與加速度連續，jerk 在此換號。');
+  }
   if(p.jerkRelaxed)paragraph(body,'本段時刻較緊，模型放寬了實測推得的 jerk 參考值。','fine');
   if(p.speedLimitExceeded)paragraph(body,'手動校正使本段的預測峰值超過一般速度上限。','fine');
   drawSpeedCurve(chart,seg,((app.control.pausedAt??wallNow())-seg.from.dep)/1000);
@@ -1791,12 +1885,21 @@ function validateBackup(payload){if(payload.trip?.TEST_ONLY)throw Error('DEMO �
 async function importBackup(file){try{if(!file||file.size>MAX_BACKUP_BYTES)throw Error('匯入檔超過 18 MiB');const p=readEnvelope(await file.text());validateBackup(p);const importedPrefs=normalizePreferences(p.settings||{},stations.map(s=>s.id),true);const snapshot=p.timetableSnapshot?validateSnapshot(p.timetableSnapshot):null;const {control}=restoreControl(p.trip,p.control);await applyTrip(p.trip,false,control);importedSnapshot=snapshot;await persist('settings','timetable-snapshot',snapshot);app.weather=p.weather||[];await persist('weatherCache','route',app.weather);app.history=[];app.mediaHistory=(p.mediaHistory||[]).filter(id=>DATA.photos.some(m=>m.id===id)).slice(-60);app.settings=importedPrefs;await persist('recentSeen','stories',app.history);await persist('recentSeen','media',app.mediaHistory);await persist('settings','preferences',app.settings);$('infoDialog').close();render();activatePage();toast('備份已匯入');}catch(e){toast('匯入拒絕：'+e.message);}}
 function environmentList(body){
  const list=elem('div',null,'env-list');
- const rows=[['WebSocket 往返',ENV.websocket,'改用 HTTP 往返 health.txt'],['沿線天氣',ENV.weather,'需連到 Open-Meteo（外部網站）'],['乘坐品質感測',ENV.motion,'沙盒不提供 devicemotion'],['離線快取',ENV.serviceWorker,'託管環境不提供離線快取'],['當日班表更新',ENV.serviceDay,'使用內建時刻表（此環境無法取得當日班表）'],['保持醒屏',!!navigator.wakeLock?.request,'此環境不支援保持醒屏'],['備份匯出',true,ENV.kind==='artifact'?'下載功能（不可用時複製到剪貼簿）':'檔案下載']];
+ const rows=[[ENV.websocket?'連線品質（WebSocket 往返）':'連線品質（HTTP 往返本站）',ENV.kind!=='artifact','沙盒內只能量測 HTTP 往返'],['沿線天氣',ENV.weather,'需連到 Open-Meteo（外部網站）'],['乘坐品質感測',ENV.motion,'沙盒不提供 devicemotion'],['離線快取',ENV.serviceWorker,'託管環境不提供離線快取'],['當日班表更新',ENV.serviceDay,'使用內建時刻表（此環境無法取得當日班表）'],['保持醒屏',!!navigator.wakeLock?.request,'此環境不支援保持醒屏'],['備份匯出',true,ENV.kind==='artifact'?'下載功能（不可用時複製到剪貼簿）':'檔案下載']];
  for(const [name,ok,why] of rows){const a=elem('span');a.append(elem('span',null,'lamp '+(ok?'g':'y')),document.createTextNode(name));list.append(a,elem('span',ok?(name==='備份匯出'?why:'可用'):why));}
  body.append(list);
 }
 function showEnvironment(){info('執行環境',body=>{paragraph(body,ENV.kind==='artifact'?'目前在 Claude 成品的沙盒中執行。下列功能受沙盒限制，畫面會明確標示，不以假資料代替。':'目前在自架網站執行，全部功能可用。');environmentList(body);},ENV.label);}
+function showNetwork(){info('連線品質',body=>{const st=net.state();
+ paragraph(body,(ENV.websocket?'每 5 秒以 WebSocket 往返量測一次。':'每 5 秒向本站的 health.txt 量測一次 HTTP 往返。GitHub Pages 是靜態網站，沒有 WebSocket 伺服器，所以用同一台主機的 HTTP 往返代表網路延遲。')+'燈號與毫秒數採最近五筆的平均，十秒逾時。');
+ body.append(elem('pre',['狀態 '+(st.level==='OFFLINE'?networkCaption(st):LEVEL_TEXT[st.level]||st.level),'平均 '+(net.rtt==null?'—':net.rtt.toFixed(1)+' ms'),'最近 '+net.samples.map(x=>x.ms.toFixed(0)).join('、')+' ms',net.lastError?'最後錯誤 '+net.lastError:''].filter(Boolean).join('\n')));
+});}
 function showSettings(){info('設定與本地資料',body=>{
+ // v2.1: the environment line moved here from the header.
+ const limits=environmentLimits(ENV),envRow=elem('div',null,'env-row');
+ const lamp=elem('span',null,'lamp '+(limits.length?'y':'g'));envRow.append(lamp,elem('b',ENV.label),elem('span',limits.length?limits.length+' 項功能受限':'全部功能可用'));
+ const envBtn=elem('button','查看','btn small');envBtn.type='button';envBtn.onclick=showEnvironment;envRow.append(envBtn);
+ body.append(elem('h2','執行環境'),envRow);
  body.append(elem('h2','顯示'));
  const disp=elem('div',null,'info-actions');
  infoButton(disp,app.settings.saveData?'省流量：開':'省流量：關',async()=>{app.settings.saveData=!app.settings.saveData;await persist('settings','preferences',app.settings);showSettings();});
@@ -1880,8 +1983,10 @@ function showSources(){
   body.append(elem('h2','時刻表'));
   appendTimetableSources(body);
   body.append(elem('h2','速度、加速度與衝擊率'));
-  paragraph(body,'逐段依兩站間距離、發車及到站時刻求解。峰值加速度比減速度的絕對值高 0.1 m/s²，加、減速各採兩段相切拋物線，在這組曲線內求最低可行峰值。');
-  paragraph(body,'牽引與煞車的 jerk 參考值分別為 0.061、0.067 m/s³，來自 805 次車上 GPS 的 21 秒擬合視窗。這是單趟旅程的低頻估值。');
+  paragraph(body,'v2.1 起逐段依站間里程、發車與到站時刻，以分區限速推算速度曲線。南港到板橋的台北地下段設計營運最高約 130 km/h，其餘路段營運最高 300 km/h。');
+  paragraph(body,'加速依 700T 的恆功率牽引特性（起步約 0.55 m/s²，高速時漸小），常用煞車約 0.45 m/s²。表定時間有餘裕時，先在高速後惰行（最多 4 分鐘），仍有餘裕才降低巡航速度，所以短站距與寬鬆班次不會開到 300 km/h。時刻太緊而算不出時，退回舊版的兩切拋物線模型。');
+  paragraph(body,'舊版模型的 jerk 參考值 0.061、0.067 m/s³ 來自 805 次車上 GPS 的 21 秒擬合視窗。','fine');
+  externalLink(body,'台北地下段 130 km/h 與惰行運轉說明','https://uptogo.com.tw/%E6%97%85%E9%81%8A/%E4%BA%A4%E9%80%9A%E9%81%8B%E8%BC%B8/%E5%8F%B0%E7%81%A3%E9%AB%98%E9%90%B5%E9%80%9F%E5%BA%A6%E5%A4%9A%E5%B0%91%EF%BC%9F/');
   externalLink(body,'805 次車上量測紀錄','https://mnya.tw/yo/word/2583.html');
   externalLink(body,'805 次 GPS 原始軌跡','https://www.openstreetmap.org/user/Cheng-Chi%20Feng/traces/3803409');
   body.append(elem('h2','路線模擬盤與運行圖'));
@@ -1971,10 +2076,16 @@ function wire(){document.querySelectorAll('[data-close]').forEach(b=>b.onclick=(
    externalLink(body,p.credit,p.sourceUrl);externalLink(body,p.license,p.licenseUrl);if(p.modification)paragraph(body,p.modification,'fine');
   });
  };
- $('settingsBtn').onclick=showSettings;$('envBadge').onclick=showEnvironment;$('sourcesBtn').onclick=showSources;$('offlineBtn').onclick=prepareOffline;$('importFile').onchange=async e=>{await importBackup(e.target.files[0]);e.target.value='';};
+ $('settingsBtn').onclick=showSettings;$('link').onclick=showNetwork;$('sourcesBtn').onclick=showSources;$('offlineBtn').onclick=prepareOffline;$('importFile').onchange=async e=>{await importBackup(e.target.files[0]);e.target.value='';};
  $('moreBtn').onclick=()=>info('更多',body=>{const a=elem('div',null,'info-actions');infoButton(a,'離線準備',prepareOffline);infoButton(a,wakeLock?'關閉醒屏':'保持醒屏',()=>{$('wakeBtn').click();$('infoDialog').close();});infoButton(a,'資料來源',showSources);infoButton(a,'設定與資料',showSettings);body.append(a);paragraph(body,'v'+DATA.version+'　位置為推估　非台灣高鐵官方產品','fine');});
  $('wakeBtn').onclick=async()=>{if(!navigator.wakeLock?.request){app.wakeError='此環境不支援保持醒屏';toast(app.wakeError);return;}if(wakeLock){wakeWanted=false;await wakeLock.release();wakeLock=null;set('wakeBtn','保持醒屏');}else{wakeWanted=true;await requestWake();if(!wakeLock)toast('保持醒屏未能啟用：'+(app.wakeError||'瀏覽器拒絕'));}render();};
  document.addEventListener('pointerdown',()=>{if(ENV.motion&&!pipeline.enabled&&pipeline.state==='needs-gesture'&&!sensorGestureAttempt){sensorGestureAttempt=true;motion.activate().finally(()=>sensorGestureAttempt=false);}requestWake();},{passive:true});
+ // v2.1: samples taken while a finger is on the glass measure the hand, not the train.
+ // They are left out of the window; the reading itself keeps running.
+ let touches=0;const touchHold=()=>pipeline.touch(performance.now(),touches>0?60000:600);
+ document.addEventListener('touchstart',e=>{touches=e.touches.length;touchHold();},{passive:true});
+ document.addEventListener('touchmove',touchHold,{passive:true});
+ for(const k of ['touchend','touchcancel'])document.addEventListener(k,e=>{touches=e.touches.length;pipeline.touchUntil=0;touchHold();},{passive:true});
  document.addEventListener('visibilitychange',()=>{if(ENV.motion)motion.visibility(document.hidden);if(document.hidden){net.suspend();clearTimeout(weatherTimer);}else activatePage();});window.addEventListener('pageshow',activatePage);
  window.addEventListener('offline',()=>net.offline());
  window.addEventListener('online',()=>{if(!document.hidden){net.resume();refreshActiveDay();}});
@@ -1987,7 +2098,7 @@ function bootEnvironment(){
  else set('rideSub','裝置振動　實測');
  if(!navigator.wakeLock?.request){$('wakeBtn').disabled=true;$('wakeBtn').title='此環境不支援保持醒屏';}
  logSystem('sys','行程',app.trip?'開啟 '+app.raw.trainNo+' 次':'旅途留白 v'+DATA.version+' 啟動');
- logSystem(ENV.websocket?'ok':'sys','網路',ENV.websocket?'WebSocket 往返量測':'改用 HTTP 往返量測');
+ logSystem('ok','網路',ENV.websocket?'WebSocket 往返量測':'HTTP 往返量測（本站 health.txt）');
  for(const l of environmentLimits(ENV))logSystem('lim',l.name,l.reason,'受限');
  const share=document.querySelector('claude-share');if(share&&customElements.get?.('claude-share'))share.classList.add('available');
 }
@@ -2063,7 +2174,7 @@ async function importScheduleFile(event){
  }catch(e){toast('班表匯入拒絕：'+e.message);}finally{event.target.value='';}
 }
 function appendTimetableSources(body){
- paragraph(body,'常規班表與當日營運：台灣高鐵、交通部運輸資料流通服務平臺（TDX）。'+(DATA.timetable.completeDailyDates?.length?'內建 '+DATA.timetable.completeDailyDates.length+' 個完整當日班表日期。':''),'source-note');for(const db of [DATA.timetable,...(activeDay?[activeDay]:[]),...(importedSnapshot?[importedSnapshot]:[])]){
+ paragraph(body,'常規班表與當日營運：台灣高鐵官網時刻表查詢（每天兩次逐站重新取得），官網取不到時改用交通部運輸資料流通服務平臺（TDX）。'+(DATA.timetable.completeDailyDates?.length?'內建 '+DATA.timetable.completeDailyDates.length+' 個完整當日班表日期。':''),'source-note');for(const db of [DATA.timetable,...(activeDay?[activeDay]:[]),...(importedSnapshot?[importedSnapshot]:[])]){
   paragraph(body,scheduleSummary({...db,sourceKind:db.trains[0]?.sourceKind})+`\n${db.trains.length} 筆班次記錄`,'source-note');
   externalLink(body,'時刻表原始來源',db.sourceURL);
  }

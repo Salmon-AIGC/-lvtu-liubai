@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>旅途留白 · 高鐵旅程模擬盤</title>
-<meta name="claude:search" content="旅途留白是高鐵乘客用的旅程顯示板，以行控中心路線模擬盤呈現全線列車依時刻表推估的位置。它依時刻表與兩切拋物線運動模型推估本列車的時速、位置與到站倒數，並提供運轉日誌、運行圖、沿線地圖、天氣、乘坐品質與風景照片。非台灣高鐵官方產品。">
+<meta name="claude:search" content="旅途留白是高鐵乘客用的旅程顯示板，以行控中心路線模擬盤呈現全線列車依時刻表推估的位置。它依時刻表與分區限速、惰行運動模型推估本列車的時速、位置與到站倒數，並提供運轉日誌、運行圖、沿線地圖、天氣、乘坐品質與風景照片。非台灣高鐵官方產品。">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#080B0F"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="description" content="高鐵之旅，留一點空白。行控中心風格的路線模擬盤：全線列車推估位置、本列車時速與到站倒數、運行圖與沿線風景。">
@@ -15,12 +15,12 @@
 <script defer src="data.js"></script><script defer src="app.js"></script>
 </head>
 <body>
-<div id="loading"><svg viewBox="0 0 34 16" aria-hidden="true"><path d="M1 5H13M21 5H33M1 11H13M21 11H33" stroke="#EDF0F3" stroke-width="1.6" fill="none"/><path d="M13 3V7M21 3V7M13 9V13M21 9V13" stroke="#6FC6EC" stroke-width="1.6"/></svg><span>正在開啟路線模擬盤…</span><small>首次使用需有網路連線。</small></div>
+<div id="loading"><svg class="train-ico" viewBox="0 0 52 18" aria-hidden="true"><path d="M2 14.2H41.5C46 14.2 50 13 50 11.6C50 9.6 42.5 5.2 32.5 4.2H6.5C3.8 4.2 2 5.8 2 8.4Z" fill="#EDF0F3"/><path d="M5.5 6.5H31.8C35.6 6.8 39.2 7.8 42 8.9H5.5Z" fill="#141B22"/><path d="M2 10.4H47.4C48.3 10.8 48.9 11.2 49.3 11.6H2Z" fill="#EE7D2F"/><path d="M2 11.6H49.3L49.6 12.4H2Z" fill="#141B22" opacity=".55"/><path d="M1 16.6H51" stroke="#3A4653" stroke-width="1.2"/></svg><span>正在開啟路線模擬盤…</span><small>首次使用需有網路連線。</small></div>
 <main id="board" hidden>
   <header class="top">
     <div class="brand">
-      <svg viewBox="0 0 34 16" aria-hidden="true"><path d="M1 5H13M21 5H33M1 11H13M21 11H33" stroke="#EDF0F3" stroke-width="1.6" fill="none"/><path d="M13 3V7M21 3V7M13 9V13M21 9V13" stroke="#6FC6EC" stroke-width="1.6"/></svg>
-      <b>旅途留白</b><span class="ver">v2.0</span>
+      <svg class="train-ico" viewBox="0 0 52 18" aria-hidden="true"><path d="M2 14.2H41.5C46 14.2 50 13 50 11.6C50 9.6 42.5 5.2 32.5 4.2H6.5C3.8 4.2 2 5.8 2 8.4Z" fill="#EDF0F3"/><path d="M5.5 6.5H31.8C35.6 6.8 39.2 7.8 42 8.9H5.5Z" fill="#141B22"/><path d="M2 10.4H47.4C48.3 10.8 48.9 11.2 49.3 11.6H2Z" fill="#EE7D2F"/><path d="M2 11.6H49.3L49.6 12.4H2Z" fill="#141B22" opacity=".55"/><path d="M1 16.6H51" stroke="#3A4653" stroke-width="1.2"/></svg>
+      <b>旅途留白</b><span class="ver">v2.1</span>
     </div>
     <span class="sep"></span>
     <div class="trip">
@@ -29,7 +29,7 @@
     </div>
     <div class="demo-bar" id="demoBar" hidden><span><b>DEMO</b>　合成時刻／測試時鐘，非真實班次</span><button class="btn small" id="exitDemo">離開示範</button></div>
     <div class="top-r">
-      <button class="env" id="envBadge" type="button"><span class="lamp" id="envLamp"></span><span class="env-txt" id="envText"></span><span class="env-short" id="envShort"></span></button>
+      <button class="net" id="link" type="button" aria-label="連線品質"><svg id="pingChart" role="img" aria-label="近期往返時間"></svg><span class="net-txt"><span class="net-l"><span class="lamp" id="netLamp"></span><span id="network">量測中</span></span><span class="net-ms"><span class="num" id="rtt">—</span> ms</span></span><span id="linkMethod" hidden></span><span id="linkCount" hidden></span></button>
       <div class="clock"><time class="num" id="clock">--:--:--</time><small id="clockDate"></small></div>
       <button class="icon" id="settingsBtn" aria-label="設定與資料" title="設定與資料"><svg viewBox="0 0 20 20" fill="#B9C2CB" aria-hidden="true"><circle cx="4" cy="10" r="1.7"/><circle cx="10" cy="10" r="1.7"/><circle cx="16" cy="10" r="1.7"/></svg></button>
       <claude-share></claude-share>
@@ -51,7 +51,7 @@
   </section>
 
   <section class="panel cab" id="cab">
-    <div class="ph"><h2>駕駛室儀表</h2><span class="sub">推估　時刻表＋兩切拋物線模型</span>
+    <div class="ph"><h2>駕駛室儀表</h2><span class="sub">推估　時刻表＋分區限速模型</span>
       <span class="end" id="calibrationNote"></span></div>
     <div class="pb">
       <div class="spd">
@@ -113,15 +113,6 @@
     </div>
   </section>
 
-  <section class="panel link" id="link">
-    <div class="ph"><h2>連線品質</h2></div>
-    <div class="pb">
-      <div class="lk"><span class="num" id="rtt">—</span><small>ms 平均</small><span class="lk-state"><span class="lamp" id="netLamp"></span><span id="network">量測中</span></span></div>
-      <svg id="pingChart" role="img" aria-label="近期往返時間"></svg>
-      <div class="method"><span id="linkMethod"></span><span id="linkCount"></span></div>
-    </div>
-  </section>
-
   <footer class="cmd">
     <div class="grp">
       <button class="btn primary" id="editTrip">編輯行程</button>
@@ -135,7 +126,7 @@
       <button class="btn hide-s" id="wakeBtn">保持醒屏</button>
       <button class="btn ghost hide-s" id="sourcesBtn">資料來源</button>
       <button class="btn show-s" id="moreBtn">更多</button>
-      <span id="version">v2.0.0</span>
+      <span id="version">v2.1.0</span>
     </div>
   </footer>
 </main>
@@ -163,7 +154,7 @@
       <div class="row"><span class="lbl">停靠站與到發時刻　跨日請選 +1 日</span><button type="button" class="btn small" id="addStop">＋ 加入停靠站</button></div>
       <div class="stops-head"><span>車站</span><span>預定到站 / +日</span><span>預定發車 / +日</span><span>停站秒</span><span></span></div>
       <div id="stopRows"></div>
-      <p class="fine">曲線依站間距離與到發時刻求解，峰值加速度比峰值減速度的絕對值高 0.1 m/s²。</p>
+      <p class="fine">曲線依站間里程與到發時刻求解。台北地下段（南港–板橋）上限約 130 km/h，其餘依此上限；時刻有餘裕時先惰行，再降低巡航速度。</p>
     </div>
     <div class="ed-foot">
       <label class="check"><input id="confirmDwell" type="checkbox"> 我已核對以上到發時刻與停站秒數。</label>
