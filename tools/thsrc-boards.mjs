@@ -53,9 +53,9 @@ async function pairQuery(codes, jar, date, a, b, type = 'R') {
     OutWardSearchDate: slash, OutWardSearchTime: '00:00', ReturnSearchDate: slash, ReturnSearchTime: '00:00', DiscountType: '' };
   for (let attempt = 0; attempt < 3; attempt++) {
     const res = await fetch(BASE + '/TimeTable/Search', { method: 'POST', signal: AbortSignal.timeout(30000),
-      headers: { 'User-Agent': UA, 'Content-Type': 'application/json; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest',
-        Origin: BASE, Referer: BASE + '/ToTimeTable', Cookie: jar.header(), 'Accept-Language': 'zh-TW' },
-      body: JSON.stringify(body) });
+      headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json, text/javascript, */*; q=0.01',
+        Origin: BASE, Referer: BASE + '/ArticleContent/a3b630bb-1066-4352-a1ef-58c7b4e8ef7c', Cookie: jar.header(), 'Accept-Language': 'zh-TW' },
+      body: new URLSearchParams(body).toString() });
     jar.take(res);
     const text = await res.text();
     if (res.ok) {
@@ -139,7 +139,7 @@ export async function describeSearchPage(log = console.log) {
     const page = BASE + '/ArticleContent/a3b630bb-1066-4352-a1ef-58c7b4e8ef7c';
     const html = await (await fetch(page, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(30000) })).text();
     for (const m of html.matchAll(/<form[^>]*>/g)) log('THSRC page form: ' + m[0].slice(0, 200));
-    for (const m of html.matchAll(/[\s\S]{0,900}(TimeTable\/Search|TimeTable\/Decrypt|TimeTable\/IrsTrans)[\s\S]{0,900}/g)) log('THSRC page context: ' + m[0].replace(/\s+/g, ' '));
+    const at = html.indexOf("url: '/TimeTable/Search'"); if (at >= 0) log('THSRC search call: ' + html.slice(at, at + 1400).replace(/\s+/g, ' '));
     const srcs = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)].map(m => new URL(m[1], page).href).filter(u => u.startsWith(BASE));
     log('THSRC page scripts: ' + srcs.join(' '));
     for (const u of srcs) {
