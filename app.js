@@ -1244,6 +1244,103 @@ function importTDX(raw,meta){
  return validateSnapshot({...meta,schemaVersion:1,trains});
 }
 
+// data/thsrc-official
+// v2.1.1: the v1.x way of getting one exact service day, done again from the reader's own browser.
+// 台灣高鐵官網「時刻表與票價查詢」 is asked once for every pair of the twelve stations as a round trip
+// (66 requests). The outward list gives the southbound trains from the northern station to the
+// southern one, the return list the northbound trains back. A train's departure at every stop comes
+// from the pairs that start there and its arrival from the pairs that end there, so the union rebuilds
+// each train's full stop list for that day. The page sends a plain form post, as the site's own page does.
+// Whether the browser may read the answer is the site's decision (cross-site reading); when it may not,
+// the very first request fails and nothing more is sent.
+const THSRC_BASE='https://www.thsrc.com.tw';
+const THSRC_CODES=['NanGang','TaiPei','BanQiao','TaoYuan','XinZhu','MiaoLi','TaiZhong','ZhangHua','YunLin','JiaYi','TaiNan','ZuoYing'];
+const officialStatus={state:'idle',date:null,detail:'',at:0,requests:0,trains:0};
+function thsrcItems(table){const t=table?.TrainItem||table?.TrainItems||table?.Items||[];return Array.isArray(t)?t:[];}
+function thsrcLast(list){let best=null;for(const it of list){const v=thsrcHM(it.DepartureTime);if(v&&(!best||v>best))best=v;}return best;}
+function thsrcHM(v){const m=/^(\d{1,2}):(\d{2})/.exec(String(v||'').trim());return m?m[1].padStart(2,'0')+':'+m[2]:null;}
+async function thsrcPair(fetcher,date,a,b,time){
+ const slash=date.replaceAll('-','/');
+ const body=new URLSearchParams({SearchType:'R',Lang:'TW',StartStation:THSRC_CODES[a],EndStation:THSRC_CODES[b],OutWardSearchDate:slash,OutWardSearchTime:time.out,ReturnSearchDate:slash,ReturnSearchTime:time.back,DiscountType:''});
+ let response;
+ try{response=await fetcher(THSRC_BASE+'/TimeTable/Search',{method:'POST',body,credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(20000)});}
+ catch(e){const x=Error(e?.name==='TimeoutError'?'官網回應逾時':'瀏覽器不允許本站讀取官網的查詢結果（跨網站讀取限制）');x.blocked=e?.name!=='TimeoutError';throw x;}
+ if(!response.ok)throw Error('官網回應 HTTP '+response.status);
+ let j;try{j=await response.json();}catch{throw Error('官網回應不是班表資料');}
+ if(j?.success===false)throw Error('官網查詢未成功');
+ const d=j?.data||j?.Data||j;
+ return {south:thsrcItems(d?.DepartureTable),north:thsrcItems(d?.DestinationTable||d?.ReturnTable)};
+}
+function buildOfficialDay(date,answers,now=Date.now()){
+ const trains=new Map();
+ const note=(dir,item,from,to)=>{
+  let no;try{no=normalizeTrainNo(item.TrainNumber??item.TrainNo);}catch{return;}
+  const dep=thsrcHM(item.DepartureTime),arr=thsrcHM(item.DestinationTime??item.ArrivalTime);
+  if(!dep||!arr)return;
+  const key=dir+'|'+no,t=trains.get(key)||{dir,no,dep:{},arr:{}};
+  t.dep[from]=dep;t.arr[to]=arr;trains.set(key,t);
+ };
+ for(const {a,b,south,north} of answers){for(const it of south)note('S',it,THSR_IDS[a],THSR_IDS[b]);for(const it of north)note('N',it,THSR_IDS[b],THSR_IDS[a]);}
+ const weekday=((new Date(date+'T12:00:00+08:00').getUTCDay()+6)%7)+1,out=[];let incomplete=0;
+ const sec=v=>{const [h,m]=v.split(':').map(Number);return h*3600+m*60;};
+ for(const t of trains.values()){
+  const order=t.dir==='S'?THSR_IDS:[...THSR_IDS].reverse(),at=order.filter(s=>t.dep[s]||t.arr[s]);
+  if(at.length<2){incomplete++;continue;}
+  const stops=[];let prev=-1,day=0,ok=true;
+  at.forEach((s,k)=>{
+   const row={stationId:s},first=k===0,last=k===at.length-1;
+   for(const kind of ['arrival','departure']){
+    if(kind==='arrival'&&first||kind==='departure'&&last)continue;
+    const v=kind==='arrival'?t.arr[s]:t.dep[s];if(!v){ok=false;continue;}
+    let x=sec(v)+day*86400;if(x<prev){day++;x+=86400;}
+    prev=x;row[kind]=v;if(day)row[kind+'DayOffset']=day;
+   }
+   stops.push(row);
+  });
+  if(!ok){incomplete++;continue;}
+  out.push({trainNo:t.no,direction:t.dir==='S'?'southbound':'northbound',serviceDate:date,daysOfWeek:[weekday],sourceKind:'thsrc_daily',stops});
+ }
+ if(out.length<100)throw Error('只拼出 '+out.length+' 班，官網回應可能不完整');
+ if(incomplete>out.length*0.05)throw Error(incomplete+' 班停靠時刻不完整');
+ out.sort((x,y)=>Number(x.trainNo)-Number(y.trainNo));
+ const iso=new Date(now).toISOString();
+ return {schemaVersion:1,scheduleVersion:'THSRC-'+date+'-'+iso,sourceName:'台灣高鐵官網（十二站逐站到發查詢）',sourceURL:THSRC_BASE+'/ArticleContent/a3b630bb-1066-4352-a1ef-58c7b4e8ef7c',sourceUpdatedAt:iso.slice(0,10),verifiedAt:iso,validFrom:date,validUntil:date,verifiedThrough:date,completeDailyDates:[date],coverage:'complete_service_day',trains:out};
+}
+async function fetchOfficialDay(date,{fetcher=fetch,now=Date.now(),parallel=3}={}){
+ Object.assign(officialStatus,{state:'running',date,detail:'',at:now,requests:0,trains:0});
+ try{
+  // The first pair decides two things: whether this browser may read the answers at all, and whether
+  // the site answers with the whole day or only a window after the asked time (then later windows are asked too).
+  const time={out:'00:00',back:'00:00'};
+  const first=await thsrcPair(fetcher,date,0,11,time);officialStatus.requests++;
+  const dayLong=list=>(thsrcLast(list)||'')>='22:00';
+  const windowed=!(dayLong(first.south)&&dayLong(first.north));
+  async function pair(a,b){
+   const got={a,b,south:[],north:[]},seen=new Set();
+   let t={out:'00:00',back:'00:00'};
+   for(let round=0;round<(windowed?30:1);round++){
+    const r=round===0&&a===0&&b===11?first:await thsrcPair(fetcher,date,a,b,t);if(!(round===0&&a===0&&b===11))officialStatus.requests++;
+    let fresh=0;
+    for(const [dir,list] of [['south',r.south],['north',r.north]])for(const it of list){const k=dir+(it.TrainNumber??it.TrainNo);if(!seen.has(k)){seen.add(k);got[dir].push(it);fresh++;}}
+    if(!windowed||!fresh)break;
+    const next=list=>{const v=thsrcLast(list);if(!v)return '23:59';const [h,m]=v.split(":").map(Number),x=h*60+m;return x>=24*60?'23:59':String(Math.floor(x/60)).padStart(2,'0')+':'+String(x%60).padStart(2,'0');};
+    t={out:r.south.length?next(r.south):'23:59',back:r.north.length?next(r.north):'23:59'};
+    if(t.out==='23:59'&&t.back==='23:59')break;
+   }
+   return got;
+  }
+  const jobs=[];for(let a=0;a<12;a++)for(let b=a+1;b<12;b++)jobs.push([a,b]);
+  const answers=[];let next=0;
+  await Promise.all(Array.from({length:parallel},async()=>{while(next<jobs.length){const [a,b]=jobs[next++];answers.push(await pair(a,b));}}));
+  const snapshot=validateServiceDay(buildOfficialDay(date,answers,now),date);
+  Object.assign(officialStatus,{state:'ok',trains:snapshot.trains.length,at:Date.now()});
+  return snapshot;
+ }catch(error){
+  Object.assign(officialStatus,{state:error.blocked?'blocked':'failed',detail:error.message||'官網查詢失敗',at:Date.now()});
+  throw error;
+ }
+}
+
 // data/service-day
 const dayRequests=new Map(),dayRecords=new Map(),dayFailures=new Map();
 function freshDay(record,now=Date.now()) {
@@ -1253,19 +1350,28 @@ function validateServiceDay(input,date) {
  if(input?.validFrom!==date||input?.validUntil!==date||!input.completeDailyDates?.includes(date)||input.trains?.some(t=>t.serviceDate!==date))throw Error('每日班表服務日期不符');
  return validateSnapshot(input);
 }
-async function getServiceDay(date,{load,save,fetcher=fetch,now=Date.now(),force=false}={}) {
+async function getServiceDay(date,{load,save,fetcher=fetch,now=Date.now(),force=false,official=false}={}) {
  if(dayRequests.has(date))return dayRequests.get(date);
  const pending=(async()=>{
   let saved=dayRecords.get(date);
   if(!saved&&load){
    try{const r=await load(date);if(r){validateServiceDay(r.snapshot,date);saved=r;dayRecords.set(date,r);}}catch{}
   }
-  if(!force&&freshDay(saved,now))return {snapshot:saved.snapshot};
+  // A day already read from the official site stays for six hours; a day from this site's file is
+  // replaced as soon as the official lookup may run again (half an hour after it last failed).
+  const wantOfficial=official&&(force||!['blocked','failed'].includes(officialStatus.state)||now-officialStatus.at>1800000);
+  const fromOfficial=String(saved?.snapshot?.sourceName||'').startsWith('台灣高鐵官網');
+  if(!force&&freshDay(saved,now)&&(fromOfficial||!wantOfficial))return {snapshot:saved.snapshot};
   if(!force&&(dayFailures.get(date)||0)>now)return {snapshot:saved?.snapshot,error:'暫時無法更新'};
   try{
-   const response=await fetcher('./api/timetable/'+encodeURIComponent(date)+'.json',{cache:'no-store',signal:AbortSignal.timeout(25000)});
-   if(!response.ok)throw Error('班表服務暫時無法提供這一天的資料');
-   const snapshot=validateServiceDay(await response.json(),date);
+   // v2.1.1: first the official site, read from this browser (the v1.x order); then this site's own day file.
+   let snapshot=null;
+   if(wantOfficial){try{snapshot=await fetchOfficialDay(date,{fetcher,now});}catch{}}
+   if(!snapshot){
+    const response=await fetcher('./api/timetable/'+encodeURIComponent(date)+'.json',{cache:'no-store',signal:AbortSignal.timeout(25000)});
+    if(!response.ok)throw Error(official&&officialStatus.detail?officialStatus.detail:'班表服務暫時無法提供這一天的資料');
+    snapshot=validateServiceDay(await response.json(),date);
+   }
    const record={checkedAt:Math.min(now,Date.parse(snapshot.verifiedAt)),snapshot};
    dayRecords.set(date,record);dayFailures.delete(date);
    try{await save?.(date,record);}catch{}
@@ -1896,12 +2002,29 @@ function showNetwork(){info('連線品質',body=>{const st=net.state();
  paragraph(body,(ENV.websocket?'每 5 秒以 WebSocket 往返量測一次。':'每 5 秒向本站的 health.txt 量測一次 HTTP 往返。GitHub Pages 是靜態網站，沒有 WebSocket 伺服器，所以用同一台主機的 HTTP 往返代表網路延遲。')+'燈號與毫秒數採最近五筆的平均，十秒逾時。');
  body.append(elem('pre',['狀態 '+(st.level==='OFFLINE'?networkCaption(st):LEVEL_TEXT[st.level]||st.level),'平均 '+(net.rtt==null?'—':net.rtt.toFixed(1)+' ms'),'最近 '+net.samples.map(x=>x.ms.toFixed(0)).join('、')+' ms',net.lastError?'最後錯誤 '+net.lastError:''].filter(Boolean).join('\n')));
 });}
+function officialText(){const st=officialStatus;
+ if(st.state==='running')return '查詢中（已送出 '+st.requests+' 次）';
+ if(st.state==='ok')return '成功：'+st.date+' 共 '+st.trains+' 班（'+st.requests+' 次查詢）';
+ if(st.state==='blocked'||st.state==='failed')return '未成功：'+st.detail;
+ return activeDay?.trains?.[0]?.sourceKind==='thsrc_daily'&&activeDay.sourceName?.includes('官網')?'今天已用官網資料':'這次開啟尚未查詢';}
 function showSettings(){info('設定與本地資料',body=>{
  // v2.1: the environment line moved here from the header.
  const limits=environmentLimits(ENV),envRow=elem('div',null,'env-row');
  const lamp=elem('span',null,'lamp '+(limits.length?'y':'g'));envRow.append(lamp,elem('b',ENV.label),elem('span',limits.length?limits.length+' 項功能受限':'全部功能可用'));
  const envBtn=elem('button','查看','btn small');envBtn.type='button';envBtn.onclick=showEnvironment;envRow.append(envBtn);
  body.append(elem('h2','執行環境'),envRow);
+ // v2.1.1: the official-site day lookup runs in this browser; its last result is shown here so it can be checked on the device.
+ if(ENV.kind==='self'){
+  body.append(elem('h2','當日班表（高鐵官網逐站查詢）'));
+  const offRow=elem('div',null,'env-row'),st=officialStatus;
+  offRow.append(elem('span',null,'lamp '+({ok:'g',running:'y',idle:'y'}[st.state]||'r')),elem('span',officialText()));
+  const offBtn=elem('button','立即查詢今天','btn small');offBtn.type='button';offBtn.disabled=st.state==='running';
+  offBtn.onclick=async()=>{offBtn.disabled=true;offRow.children[1].textContent='查詢中…';const t=setInterval(()=>{offRow.children[1].textContent=officialText();},700);
+   const date=taipeiDate(),r=await fetchServiceDate(date,true);clearInterval(t);if(r.snapshot&&date===taipeiDate())activeDay=r.snapshot;
+   logSystem(officialStatus.state==='ok'?'ok':'lim','官網班表',officialText());showSettings();};
+  offRow.append(offBtn);body.append(offRow);
+  paragraph(body,'由這台裝置的瀏覽器向台灣高鐵官網「時刻表與票價查詢」逐站查詢當天十二站到發（66 組起訖），拼回每一班的停靠時刻。官網不允許本站讀取時，改用本站每天兩次整理的班表檔。','fine');
+ }
  body.append(elem('h2','顯示'));
  const disp=elem('div',null,'info-actions');
  infoButton(disp,app.settings.saveData?'省流量：開':'省流量：關',async()=>{app.settings.saveData=!app.settings.saveData;await persist('settings','preferences',app.settings);showSettings();});
@@ -2120,7 +2243,7 @@ function scheduleMetadata(result){const {snapshot:s,train:t}=result;return {sour
 function showScheduleStatus(message){const el=$('scheduleStatus');el.textContent=message||(editorSchedule?'班表：'+editorSchedule.scheduleVersion:ENV.serviceDay?'填入日期、車次與上下車站，自動載入班表。':'使用內建時刻表（此環境無法取得當日班表）。填入日期與車次即可帶入。');el.classList.remove('warning');}
 function fetchServiceDate(date,force=false){
  if(!ENV.serviceDay)return Promise.resolve({snapshot:null,error:null,unavailable:true});
- return getServiceDay(date,{force,
+ return getServiceDay(date,{force,official:ENV.kind==='self',
   load:app.db?(d=>dbGet(app.db,'settings','service-day-'+d)):null,
   save:app.db?((d,r)=>dbPut(app.db,'settings','service-day-'+d,r)):null
  });
@@ -2176,7 +2299,7 @@ async function importScheduleFile(event){
  }catch(e){toast('班表匯入拒絕：'+e.message);}finally{event.target.value='';}
 }
 function appendTimetableSources(body){
- paragraph(body,'常規班表與當日營運：交通部運輸資料流通服務平臺（TDX）每天兩次重新取得；可另外開啟台灣高鐵官網逐站查詢。'+(DATA.timetable.completeDailyDates?.length?'內建 '+DATA.timetable.completeDailyDates.length+' 個完整當日班表日期。':''),'source-note');for(const db of [DATA.timetable,...(activeDay?[activeDay]:[]),...(importedSnapshot?[importedSnapshot]:[])]){
+ paragraph(body,'當日班表：先由你的瀏覽器向台灣高鐵官網逐站查詢當天到發（v1.x 的方式）；官網不允許本站讀取時，改用本站每天兩次整理的檔案（交通部運輸資料流通服務平臺 TDX，或內建完整日）。'+(DATA.timetable.completeDailyDates?.length?'內建 '+DATA.timetable.completeDailyDates.length+' 個完整當日班表日期。':''),'source-note');for(const db of [DATA.timetable,...(activeDay?[activeDay]:[]),...(importedSnapshot?[importedSnapshot]:[])]){
   paragraph(body,scheduleSummary({...db,sourceKind:db.trains[0]?.sourceKind})+`\n${db.trains.length} 筆班次記錄`,'source-note');
   externalLink(body,'時刻表原始來源',db.sourceURL);
  }
