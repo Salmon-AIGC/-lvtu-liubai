@@ -10,7 +10,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';
-import { fetchThsrcDay } from './thsrc-boards.mjs';
+import { fetchThsrcDay, describeSearchPage } from './thsrc-boards.mjs';
 
 const root = new URL('..', import.meta.url).pathname;
 const dir = join(root, '_site', 'api', 'timetable');
@@ -63,13 +63,17 @@ if (id && secret) {
 } else console.log('TDX: no repository secrets; trying without a token');
 
 const done = new Set();
+let described = false;
 for (const date of dates) {
   try {
     const snap = await fetchThsrcDay(date, { normalizeTrainNo: core.normalizeTrainNo });
     save(date, JSON.parse(JSON.stringify(snap)));
     done.add(date);
     console.log(`THSRC ${date}: ${snap.trains.length} trains written`);
-  } catch (e) { console.log(`THSRC ${date}: not used (${e.message}); trying TDX`); }
+  } catch (e) {
+    console.log(`THSRC ${date}: not used (${e.message}); trying TDX`);
+    if (!described) { described = true; await describeSearchPage(); }
+  }
 }
 
 for (const date of dates.filter(d => !done.has(d))) {
