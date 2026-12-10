@@ -50,7 +50,7 @@ const hm = v => { const m = /^(\d{1,2}):(\d{2})/.exec(String(v || '').trim()); r
 async function pairQuery(codes, jar, date, a, b, type = 'R') {
   const slash = date.replaceAll('-', '/');
   const body = { SearchType: type, Lang: 'TW', StartStation: codes[a], EndStation: codes[b],
-    OutWardSearchDate: slash, OutWardSearchTime: '00:00', ReturnSearchDate: slash, ReturnSearchTime: '00:00', DiscountType: '' };
+    OutWardSearchDate: slash, OutWardSearchTime: '06:00', ReturnSearchDate: slash, ReturnSearchTime: '06:00', DiscountType: '' };
   for (let attempt = 0; attempt < 3; attempt++) {
     const res = await fetch(BASE + '/TimeTable/Search', { method: 'POST', signal: AbortSignal.timeout(30000),
       headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json, text/javascript, */*; q=0.01',
@@ -77,7 +77,9 @@ export async function fetchThsrcDay(date, { log = console.log, pause = 1200, nor
   const jar = cookieJar();
   const codes = await stationCodes(jar, log);
   const pageRes = await fetch(BASE + '/ArticleContent/a3b630bb-1066-4352-a1ef-58c7b4e8ef7c', { headers: { 'User-Agent': UA, Cookie: jar.header() }, signal: AbortSignal.timeout(30000) });
-  jar.take(pageRes); await pageRes.text();
+  jar.take(pageRes); const pageHtml = await pageRes.text();
+  const sel = id => (new RegExp(`id="${id}"[\\s\\S]{0,1500}?</select>`).exec(pageHtml)?.[0] || '').match(/value="[^"]*"/g)?.slice(0, 6).join(' ');
+  log(`THSRC page: outWardTime ${sel('outWardTime')} | Departdate03 ${/id="Departdate03"[^>]*>/.exec(pageHtml)?.[0]}`);
   const trains = new Map();  // key dir|no -> {dir, no, dep:{}, arr:{}}
   const note = (dir, item, from, to) => {
     const no = normalizeTrainNo(item.TrainNumber ?? item.TrainNo);
