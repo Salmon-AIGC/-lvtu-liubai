@@ -249,6 +249,15 @@ const taipeiClock=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',hour:'
 function hhmm(ms){return taipeiClock.format(ms);}
 function hhmmss(ms){return new Date(ms+28800000).toISOString().slice(11,19);}
 function duration(ms){const s=Math.max(0,Math.ceil(ms/1000));return [Math.floor(s/3600),Math.floor(s/60)%60,s%60].map(x=>String(x).padStart(2,'0')).join(':');}
+// v2.1.3: every departure and arrival taken from a timetable (built-in, official site, TDX, this site's day files or an
+// imported file) runs 30 seconds after the published minute. This comes from the author's own long-term observation and
+// takes precedence over any published source. The shift is applied where timetable times are used, so stored data stays as published.
+const TIMETABLE_SHIFT_SECONDS=30;
+function shiftTimetableStop(s){
+ const out={...s};
+ for(const k of ['arrival','departure'])if(s[k]){const c=clockParts(timeSeconds(s[k])+(s[k+'DayOffset']??0)*86400+TIMETABLE_SHIFT_SECONDS);out[k]=c.time;out[k+'DayOffset']=c.day;}
+ return out;
+}
 
 // core/itinerary
 function compileTrip(raw,stations,corrections=[]){
@@ -432,7 +441,7 @@ function trainsForDate(snapshots,date){
 }
 function compileFleetTrain(no,train,date,byId){
  const base=epoch(date,'00:00');let last=-Infinity,dayShift=0;
- const at=text=>{if(!text)return null;let s=timeSeconds(text)*1000+dayShift;if(s<last-6*3600000){dayShift+=86400000;s+=86400000;}last=s;return base+s;};
+ const at=text=>{if(!text)return null;let s=timeSeconds(text)*1000+dayShift;if(s<last-6*3600000){dayShift+=86400000;s+=86400000;}last=s;return base+s+TIMETABLE_SHIFT_SECONDS*1000;};
  const stops=[];
  for(const s of train.stops||[]){
   const st=byId.get(s.stationId);if(!st)return null;
@@ -1213,7 +1222,7 @@ function lookupSchedule(snapshots,date,trainNo,origin,destination){
 }
 function scheduleRows(result,dwell=120,overrides={}){
  if(result.status!=='FOUND')throw Error('查無適用班表');
- return result.stops.map((s,i,all)=>{
+ return result.stops.map(shiftTimetableStop).map((s,i,all)=>{
   const dw=overrides[s.stationId]??dwell;if(!Number.isInteger(dw)||dw<0||dw>3600)throw Error('停站秒數需為 0–3600 整數');
   const row={stationId:s.stationId,dwellSeconds:dw,fieldSource:{},sourceUpdatedAt:result.snapshot.sourceUpdatedAt};
   if(s.departure){row.publishedDeparture=s.departure;row.publishedDepartureDay=s.departureDayOffset??0;}
