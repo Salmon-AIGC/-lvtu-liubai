@@ -105,11 +105,11 @@
   <section class="panel ride" id="ride">
     <div class="ph"><h2>乘坐品質</h2><span class="sub" id="rideSub">裝置振動</span><span class="end"><button class="btn ghost small" id="sensorDetail">詳情</button></span></div>
     <div class="pb">
-      <div class="rd" id="rideLive"><span class="num" id="vibration">—</span><small>m/s²　aRMS</small><span class="verdict" id="rideVerdict"></span></div>
+      <div class="rd" id="rideLive"><span class="num" id="vibration">—</span><span class="rd-u"><b>芮氏規模</b><small>aRMS <span class="num" id="rideRms">—</span><i> m/s²</i></small></span><span class="verdict" id="rideVerdict"></span></div>
+      <p class="feel" id="rideFeel"></p>
       <div class="ride-state" id="sensorState"></div>
-      <div class="degr" id="rideBlocked" hidden><span class="hl"><span class="lamp y"></span>此環境無法使用動作感測器</span><p>Claude 成品的沙盒不提供 devicemotion。改用自架網站或加入主畫面的版本開啟，即可實測 aRMS 與 10 秒波形。</p></div>
-      <div class="wavebox"><canvas id="wave" aria-label="最近十秒的裝置振動"></canvas></div>
-      <div class="foot"><span id="waveScale">最近 10 秒</span><button class="btn ghost small" id="sensorBtn">啟用感測器</button></div>
+      <div class="degr" id="rideBlocked" hidden><span class="hl"><span class="lamp y"></span>此環境無法使用動作感測器</span><p>Claude 成品的沙盒不提供 devicemotion。改用自架網站或加入主畫面的版本開啟，即可實測晃動的芮氏規模、震度與 10 秒波形。</p></div>
+      <div class="foot"><div class="wv"><div class="wavebox"><canvas id="wave" aria-label="最近十秒的裝置振動"></canvas></div><span id="waveScale">最近 10 秒</span></div><button class="btn ghost small" id="sensorBtn">啟用感測器</button></div>
     </div>
   </section>
 
@@ -126,7 +126,7 @@
       <button class="btn hide-s" id="wakeBtn">保持醒屏</button>
       <button class="btn ghost hide-s" id="sourcesBtn">資料來源</button>
       <button class="btn show-s" id="moreBtn">更多</button>
-      <span id="version">v2.1.3</span>
+      <span id="version">v2.1.4</span>
     </div>
   </footer>
 </main>

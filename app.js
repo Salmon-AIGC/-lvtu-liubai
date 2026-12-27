@@ -631,10 +631,43 @@ function nextPhotoTrigger(km,random=Math.random) {
  return {km,distanceKm:2+3*random()};
 }
 
+// sensors/earthquake
+// v2.1.4: the shaking measured on the train, put on the two earthquake scales that 中央氣象署 teaches.
+// Magnitude (地震百問 26, 如何計算規模): the common logarithm of the largest trace, in micrometres, that a standard
+// torsion (Wood–Anderson) seismometer records 100 km from the epicentre: free period 0.8 s, damping 0.8, gain 2800.
+// The app runs that instrument on the measured acceleration, so the number reads "a quake of this magnitude, 100 km
+// away, would write the same trace". It is an equivalent, not a report of an earthquake.
+const WOOD_ANDERSON={omega:2*Math.PI/.8,damping:.8,gain:2800};
+const waStep=(()=>{ // exact response over 10 ms with a constant input, four sub-steps per 40 ms sample
+ const {omega:w,damping:z}=WOOD_ANDERSON,h=.01,wd=w*Math.sqrt(1-z*z),e=Math.exp(-z*w*h),c=Math.cos(wd*h),s=Math.sin(wd*h);
+ return (m,from,to)=>{for(let k=0;k<4;k++){const rest=-(from+(to-from)*(k+.5)/4)/(w*w),y=m.x-rest,v=m.v;
+  m.x=rest+e*(y*c+(v+z*w*y)/wd*s);m.v=e*(v*c-(w*w*y+z*w*v)/wd*s);}return m.x*WOOD_ANDERSON.gain*1e6;};
+})();
+function localMagnitude(traceMicrons){return traceMicrons>1?Math.log10(traceMicrons):0;}
+// 交通部中央氣象署地震震度分級表（109 年 1 月 1 日公告修正）: 震度分級、震度感覺、人的感受, word for word.
+const CWA_INTENSITY=[
+ ['0級','無感','人無感覺。'],
+ ['1級','微震','人靜止或位於高樓層時可感覺微小搖晃。'],
+ ['2級','輕震','大多數的人可感到搖晃，睡眠中的人有部分會醒來。'],
+ ['3級','弱震','幾乎所有的人都感覺搖晃，有的人會有恐懼感。'],
+ ['4級','中震','有相當程度的恐懼感，部分的人會尋求躲避的地方，睡眠中的人幾乎都會驚醒。'],
+ ['5弱','強震','大多數人會感到驚嚇恐慌，難以走動。'],
+ ['5強','強震','幾乎所有的人會感到驚嚇恐慌，難以走動。'],
+ ['6弱','烈震','搖晃劇烈以致站立困難。'],
+ ['6強','烈震','搖晃劇烈以致無法站穩。'],
+ ['7級','劇震','搖晃劇烈以致無法依意志行動。']
+];
+// The published procedure (中象 108 字第 32 號, 註 2–4): up to 4級 the peak acceleration decides, in cm/s²; from there
+// on the peak velocity does, in cm/s, and a result below 4級 counts as 4級.
+function cwaIntensity(pga,pgv){
+ const level=[.8,2.5,8,25,80].filter(x=>pga>=x).length;
+ return level<5?level:4+[15,30,50,80,140].filter(x=>pgv>=x).length;
+}
+
 // sensors/motion
 class MotionPipeline {
  constructor(){this.state='idle';this.enabled=false;this.rawTimes=[];this.data=[];this.lastEvent=null;this.previous=null;this.previousVector=null;this.warmUntil=0;this.rejected=0;this.received=0;this.fallback=false;this.resetFilters();}
- resetFilters(){this.hp=[0,0,0];this.lp=[0,0,0];this.input=[0,0,0];this.nextGrid=null;this.previous=null;this.previousVector=null;}
+ resetFilters(){this.hp=[0,0,0];this.lp=[0,0,0];this.input=[0,0,0];this.nextGrid=null;this.previous=null;this.previousVector=null;this.pendulum=[0,1,2].map(()=>({x:0,v:0}));this.velocity=[0,0,0];}
  warm(now){this.data=[];this.resetFilters();this.warmUntil=now+5000;this.settleUntil=0;}
  touch(now,ms=600){this.touchUntil=Math.max(this.touchUntil||0,now+ms);}
  feed(event,t){
@@ -655,8 +688,12 @@ class MotionPipeline {
   while(this.nextGrid<=t){const at=this.nextGrid,q=(at-prev.t)/(t-prev.t),v=value.map((x,i)=>prev.value[i]+q*(x-prev.value[i]));const dt=.04,alpha=(1/(2*Math.PI*1.5))/(1/(2*Math.PI*1.5)+dt),beta=dt/(1/(2*Math.PI*8)+dt);
    const filtered=v.map((x,i)=>{this.hp[i]=alpha*(this.hp[i]+x-this.input[i]);this.input[i]=x;this.lp[i]+=beta*(this.hp[i]-this.lp[i]);return this.lp[i];});
    let jerk=null;if(this.previousVector)jerk=Math.hypot(...filtered.map((x,i)=>(x-this.previousVector[i])/dt));
+   // v2.1.4: seismometer trace (µm) and ground velocity (m/s, integrated with the published 0.075 Hz low cut).
+   const last=this.previousVector||filtered,keep=Math.exp(-2*Math.PI*.075*dt);
+   const trace=Math.hypot(...filtered.map((x,i)=>waStep(this.pendulum[i],last[i],x)));
+   this.velocity=this.velocity.map((v,i)=>keep*(v+(last[i]+filtered[i])/2*dt));
    this.previousVector=filtered;
-   if(at>=this.warmUntil&&at>=(this.settleUntil||0)&&!(at<this.touchUntil))this.data.push({t:at,acc:Math.hypot(...filtered),rot,jerk,fallback:!linear});
+   if(at>=this.warmUntil&&at>=(this.settleUntil||0)&&!(at<this.touchUntil))this.data.push({t:at,acc:Math.hypot(...filtered),vel:Math.hypot(...this.velocity),trace,rot,jerk,fallback:!linear});
    this.nextGrid+=40;
   }
   this.previous={t,value,rot};this.data=this.data.filter(x=>x.t>t-60000);
@@ -668,8 +705,11 @@ class MotionPipeline {
   const window=this.data.filter(x=>x.t>ref-10000),fresh=['measuring'].includes(state);
   const rms=key=>{const a=window.filter(x=>Number.isFinite(x[key]));return a.length?Math.sqrt(a.reduce((s,x)=>s+x[key]**2,0)/a.length):null;};
   const accel=fresh?rms('acc'):null,rot=fresh?rms('rot'):null,jerk=fresh?rms('jerk'):null;
+  // v2.1.4: earthquake equivalents of the same ten seconds, from the peaks as the published definitions ask.
+  const peak=key=>window.reduce((m,x)=>Math.max(m,x[key]),0);let quake=null;
+  if(accel!==null){const pga=peak('acc')*100,pgv=peak('vel')*100,trace=peak('trace');quake={magnitude:localMagnitude(trace),intensity:cwaIntensity(pga,pgv),pga,pgv,trace};}
   const times=this.rawTimes.filter(t=>t>now-10000),hz=times.length>1?(times.length-1)*1000/(times.at(-1)-times[0]):0;
-  return {state,accel,rot,jerk,hz,coverage:Math.min(1,window.length/250),received:this.received,rejected:this.rejected,lastSampleAt:this.lastEvent,fallback:this.fallback,wave:fresh?this.data:[]};
+  return {state,accel,quake,rot,jerk,hz,coverage:Math.min(1,window.length/250),received:this.received,rejected:this.rejected,lastSampleAt:this.lastEvent,fallback:this.fallback,wave:fresh?this.data:[]};
  }
 }
 class MotionController {
@@ -1635,11 +1675,13 @@ function renderSensor(force=false,now=performance.now()){
  const update=force||!sensorMetrics||now-lastSensorMetrics>=100;
  if(update){
   lastSensorMetrics=now;sensorMetrics=pipeline.metrics(now);
-  const a=sensorMetrics.accel;
-  set('vibration',a===null?'—':a.toFixed(3));
+  // v2.1.4: the large figure is the Richter-magnitude equivalent, aRMS is the small one, and the words are 中央氣象署's.
+  const a=sensorMetrics.accel,q=sensorMetrics.quake,level=q&&CWA_INTENSITY[q.intensity];
+  set('vibration',q?q.magnitude.toFixed(1):'—');set('rideRms',a===null?'—':a.toFixed(3));
   const st=sensorMetrics.state;
   setHTML('sensorState',st==='measuring'?'':`<span class="lamp ${st==='denied'||st==='unsupported'||st==='insecure'?'r':'y'}"></span>${esc(sensorLabels[st]||st)}`);
-  setHTML('rideVerdict',a===null?'':a<0.25?'<span class="lamp g"></span>平穩':a<=0.6?'<span class="lamp y"></span>輕微晃動':'<span class="lamp r"></span>明顯晃動');
+  setHTML('rideVerdict',level?`<span class="lamp ${q.intensity<3?'g':q.intensity<5?'y':'r'}"></span>${level[0]} ${level[1]}`:'');
+  set('rideFeel',level?level[2]:'');
   set('sensorBtn',pipeline.enabled?'暫停量測':'啟用感測器');
  }
  const m=sensorMetrics,samples=m.state==='measuring'?pipeline.data:[];
@@ -1652,6 +1694,8 @@ function renderSensor(force=false,now=performance.now()){
   const scale=drawWave(detail,samples,waveWindow,now);
   if(update)set('detailMetrics',[
    sensorLabels[m.state], '原始事件 '+m.hz.toFixed(1)+' Hz，10 秒有效率 '+Math.round(m.coverage*100)+'%',
+   m.quake?'芮氏規模 '+m.quake.magnitude.toFixed(2)+'（換算）　描跡最大振幅 '+Math.round(m.quake.trace).toLocaleString('en-US')+' μm':'芮氏規模 —',
+   m.quake?'震度 '+CWA_INTENSITY[m.quake.intensity].slice(0,2).join(' ')+'　最大加速度 '+m.quake.pga.toFixed(1)+' cm/s²　最大速度 '+m.quake.pgv.toFixed(2)+' cm/s':'震度 —',
    'aRMS '+(m.accel?.toFixed(4)??'—')+' m/s²　角速度 RMS '+(m.rot?.toFixed(3)??'—')+' °/s',
    '裝置 jerk RMS '+(m.jerk?.toFixed(3)??'—')+' m/s³',
    waveWindow+' 秒波形　縱軸 0–'+(scale??'—')+' m/s²',m.fallback?'含重力訊號經高通濾波':'使用去重力加速度'
@@ -2176,7 +2220,9 @@ function showSources(){
   const paint=()=>{const q=search.value.trim();list.replaceChildren();for(const p of DATA.photos.filter(p=>!q||[p.title,p.place,p.credit].join(' ').includes(q)).slice(0,80)){const d=elem('div');d.append(elem('b',p.title),document.createTextNode('　'+p.km.toFixed(1)+' km　'+p.credit+' · '+p.license));list.append(d);}};
   search.oninput=paint;paint();
   body.append(elem('h2','裝置與天氣'));
-  paragraph(body,'乘坐品質顯示最近 10 秒三軸加速度經 1.5–8 Hz 濾波後的均方根，單位為 m/s²。');
+  paragraph(body,'乘坐品質取最近 10 秒的三軸加速度，經 1.5–8 Hz 濾波。大字換算成芮氏地震規模，晃動文字依中央氣象署地震震度分級表，小字 aRMS 是均方根，單位為 m/s²。');
+  externalLink(body,'中央氣象署地震百問：如何計算規模','https://scweb.cwa.gov.tw/zh-tw/guidance/faqdetail/27');
+  externalLink(body,'中央氣象署地震震度分級表','https://www.cwa.gov.tw/Data/service/hottopic/20230817_SC_NewInt.pdf');
   externalLink(body,'Device Orientation and Motion','https://www.w3.org/TR/orientation-event/');
   externalLink(body,'Open-Meteo · CC BY 4.0','https://open-meteo.com/en/docs');
   paragraph(body,'本程式非台灣高鐵官方產品，所有位置均為推估。','legal');
@@ -2184,12 +2230,21 @@ function showSources(){
 }
 function showSensorDetails(){
  info('裝置振動量測',body=>{
-  paragraph(body,'aRMS 是最近十秒的三軸合成加速度均方根。把裝置放在固定位置，可減少手部動作對讀數的影響。');
+  paragraph(body,'把裝置放在固定位置，可減少手部動作對讀數的影響。以下都取最近 10 秒、1.5–8 Hz 的三軸合成振動。');
   const actions=elem('div',null,'info-actions');
   infoButton(actions,'重新暖機 5 秒',()=>{pipeline.warm(performance.now());renderSensor(true);});
   infoButton(actions,'切換 10／60 秒波形',()=>{waveWindow=waveWindow===10?60:10;renderSensor(true);});body.append(actions);
   const chart=elem('canvas',null,'sensor-chart');chart.id='detailWave';chart.width=1000;chart.height=240;body.append(chart,elem('pre'));body.lastChild.id='detailMetrics';
-  paragraph(body,'波形的縱軸隨視窗內最大振幅調整。取樣間隔超過 0.5 秒會重新暖機。','fine');renderSensor(true);
+  paragraph(body,'波形的縱軸隨視窗內最大振幅調整。取樣間隔超過 0.5 秒會重新暖機。','fine');
+  body.append(elem('h2','芮氏規模怎麼換算'));
+  paragraph(body,'依中央氣象署「地震百問」的定義：標準扭力式地震儀（週期 0.8 秒、倍率 2800、阻尼 0.8）在距震央 100 公里處記錄的最大振幅，以微米計，取對數就是規模。本程式讓同一具地震儀跟著車廂的實測振動擺動，算出描跡的最大振幅。');
+  paragraph(body,'所以大字的意思是「100 公里外發生這個規模的地震，會留下一樣大的描跡」，是換算值，不表示發生了地震。aRMS 是加速度均方根，單位 m/s²。');
+  body.append(elem('h2','震度分級：人的感受'));
+  const levels=elem('ul',null,'levels');for(const [grade,name,feeling] of CWA_INTENSITY){const li=elem('li');li.append(elem('b',grade+' '+name),elem('span',feeling));levels.append(li);}body.append(levels);
+  paragraph(body,'文字引自交通部中央氣象署地震震度分級表（109 年 1 月 1 日公告修正）。4 級以下依最大加速度、5 級以上依最大速度判定。列車的加減速與過彎屬低頻，已濾除，不計入震度。','fine');
+  externalLink(body,'中央氣象署地震百問：如何計算規模','https://scweb.cwa.gov.tw/zh-tw/guidance/faqdetail/27');
+  externalLink(body,'中央氣象署地震震度分級表','https://www.cwa.gov.tw/Data/service/hottopic/20230817_SC_NewInt.pdf');
+  renderSensor(true);
  });
 }
 async function updateOnline(force=false){if(!ENV.weather)return;const before=weatherProvider.state;const rows=await weatherProvider.update(DATA.osm.stations,true,undefined,Date.now(),force);if(rows){app.weather=rows;await persist('weatherCache','route',rows);logSystem('ok','天氣','更新沿線 '+rows.length+' 站');}else if(weatherProvider.state!==before&&/未取得|逾時/.test(weatherProvider.state))logSystem('lim','天氣',weatherProvider.state,'受限');scheduleWeather();}
