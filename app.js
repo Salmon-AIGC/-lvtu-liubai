@@ -644,24 +644,33 @@ const waStep=(()=>{ // exact response over 10 ms with a constant input, four sub
   m.x=rest+e*(y*c+(v+z*w*y)/wd*s);m.v=e*(v*c-(w*w*y+z*w*v)/wd*s);}return m.x*WOOD_ANDERSON.gain*1e6;};
 })();
 function localMagnitude(traceMicrons){return traceMicrons>1?Math.log10(traceMicrons):0;}
-// 交通部中央氣象署地震震度分級表（109 年 1 月 1 日公告修正）: 震度分級、震度感覺、人的感受, word for word.
+// Grades and names: 交通部中央氣象署地震震度分級表（109 年 1 月 1 日公告修正）. v2.1.5: the third column is this app's own
+// wording, at most 20 characters, which says what each published grade means aboard a moving vehicle.
 const CWA_INTENSITY=[
- ['0級','無感','人無感覺。'],
- ['1級','微震','人靜止或位於高樓層時可感覺微小搖晃。'],
- ['2級','輕震','大多數的人可感到搖晃，睡眠中的人有部分會醒來。'],
- ['3級','弱震','幾乎所有的人都感覺搖晃，有的人會有恐懼感。'],
- ['4級','中震','有相當程度的恐懼感，部分的人會尋求躲避的地方，睡眠中的人幾乎都會驚醒。'],
- ['5弱','強震','大多數人會感到驚嚇恐慌，難以走動。'],
- ['5強','強震','幾乎所有的人會感到驚嚇恐慌，難以走動。'],
- ['6弱','烈震','搖晃劇烈以致站立困難。'],
- ['6強','烈震','搖晃劇烈以致無法站穩。'],
- ['7級','劇震','搖晃劇烈以致無法依意志行動。']
+ ['0級','無感','行駛平穩，幾乎感覺不到振動'],
+ ['1級','微震','靜坐時可察覺細微振動'],
+ ['2級','輕震','車身輕晃，杯中飲料泛起波紋'],
+ ['3級','弱震','明顯搖晃，走動時宜扶穩'],
+ ['4級','中震','晃動強烈，未固定的小物可能滑落'],
+ ['5弱','強震','難以走動，請坐好並抓穩'],
+ ['5強','強震','幾乎無法走動，行李可能掉落'],
+ ['6弱','烈震','站立困難，請緊握扶手'],
+ ['6強','烈震','無法站穩，請壓低身體並抓緊'],
+ ['7級','劇震','無法自主行動，請護住頭頸']
 ];
 // The published procedure (中象 108 字第 32 號, 註 2–4): up to 4級 the peak acceleration decides, in cm/s²; from there
 // on the peak velocity does, in cm/s, and a result below 4級 counts as 4級.
 function cwaIntensity(pga,pgv){
  const level=[.8,2.5,8,25,80].filter(x=>pga>=x).length;
  return level<5?level:4+[15,30,50,80,140].filter(x=>pgv>=x).length;
+}
+// v2.1.5: where the reading sits inside its grade, 0–1. 0 is the grade's lower limit, 1 the limit of the next grade, and
+// .5 (the middle, on a log scale because the limits are a geometric series) is "exactly this grade". 0級 has no lower
+// limit, so it starts at 0.25 cm/s², I = 0 in the published log a = I/2 − 0.6; 7級 has no upper one and spans as much as 6強.
+// 4級 stays full while the acceleration is past 80 but the velocity still says 4級.
+function intensityPosition(level,pga,pgv){
+ const a=[.25,.8,2.5,8,25,80],v=[15,30,50,80,140,245],[x,lo,hi]=level<5?[pga,a[level],a[level+1]]:[pgv,v[level-5],v[level-4]];
+ return x>0?Math.max(0,Math.min(1,Math.log(x/lo)/Math.log(hi/lo))):0;
 }
 
 // sensors/motion
@@ -707,7 +716,7 @@ class MotionPipeline {
   const accel=fresh?rms('acc'):null,rot=fresh?rms('rot'):null,jerk=fresh?rms('jerk'):null;
   // v2.1.4: earthquake equivalents of the same ten seconds, from the peaks as the published definitions ask.
   const peak=key=>window.reduce((m,x)=>Math.max(m,x[key]),0);let quake=null;
-  if(accel!==null){const pga=peak('acc')*100,pgv=peak('vel')*100,trace=peak('trace');quake={magnitude:localMagnitude(trace),intensity:cwaIntensity(pga,pgv),pga,pgv,trace};}
+  if(accel!==null){const pga=peak('acc')*100,pgv=peak('vel')*100,trace=peak('trace');const intensity=cwaIntensity(pga,pgv);quake={magnitude:localMagnitude(trace),intensity,position:intensityPosition(intensity,pga,pgv),pga,pgv,trace};}
   const times=this.rawTimes.filter(t=>t>now-10000),hz=times.length>1?(times.length-1)*1000/(times.at(-1)-times[0]):0;
   return {state,accel,quake,rot,jerk,hz,coverage:Math.min(1,window.length/250),received:this.received,rejected:this.rejected,lastSampleAt:this.lastEvent,fallback:this.fallback,wave:fresh?this.data:[]};
  }
@@ -1675,12 +1684,15 @@ function renderSensor(force=false,now=performance.now()){
  const update=force||!sensorMetrics||now-lastSensorMetrics>=100;
  if(update){
   lastSensorMetrics=now;sensorMetrics=pipeline.metrics(now);
-  // v2.1.4: the large figure is the Richter-magnitude equivalent, aRMS is the small one, and the words are 中央氣象署's.
+  // v2.1.4: the large figure is the Richter-magnitude equivalent, aRMS is the small one, and the grade is 中央氣象署's.
   const a=sensorMetrics.accel,q=sensorMetrics.quake,level=q&&CWA_INTENSITY[q.intensity];
-  set('vibration',q?q.magnitude.toFixed(1):'—');set('rideRms',a===null?'—':a.toFixed(3));
+  set('vibration',q?q.magnitude.toFixed(2):'—');set('rideRms',a===null?'—':a.toFixed(3));
   const st=sensorMetrics.state;
   setHTML('sensorState',st==='measuring'?'':`<span class="lamp ${st==='denied'||st==='unsupported'||st==='insecure'?'r':'y'}"></span>${esc(sensorLabels[st]||st)}`);
-  setHTML('rideVerdict',level?`<span class="lamp ${q.intensity<3?'g':q.intensity<5?'y':'r'}"></span>${level[0]} ${level[1]}`:'');
+  const tone=q?q.intensity<3?'g':q.intensity<5?'y':'r':'',verdict=$('rideVerdict');
+  if(verdict.hidden!==!level)verdict.hidden=!level;if(verdict.dataset.tone!==tone)verdict.dataset.tone=tone;
+  if(level){const pct=Math.round(q.position*100);set('rideLevel',level[0]+' '+level[1]);
+   if($('rideBar').getAttribute('aria-valuenow')!==String(pct)){$('rideBar').setAttribute('aria-valuenow',pct);$('rideBar').firstElementChild.style.width=pct+'%';}}
   set('rideFeel',level?level[2]:'');
   set('sensorBtn',pipeline.enabled?'暫停量測':'啟用感測器');
  }
@@ -1695,7 +1707,7 @@ function renderSensor(force=false,now=performance.now()){
   if(update)set('detailMetrics',[
    sensorLabels[m.state], '原始事件 '+m.hz.toFixed(1)+' Hz，10 秒有效率 '+Math.round(m.coverage*100)+'%',
    m.quake?'芮氏規模 '+m.quake.magnitude.toFixed(2)+'（換算）　描跡最大振幅 '+Math.round(m.quake.trace).toLocaleString('en-US')+' μm':'芮氏規模 —',
-   m.quake?'震度 '+CWA_INTENSITY[m.quake.intensity].slice(0,2).join(' ')+'　最大加速度 '+m.quake.pga.toFixed(1)+' cm/s²　最大速度 '+m.quake.pgv.toFixed(2)+' cm/s':'震度 —',
+   m.quake?'震度 '+CWA_INTENSITY[m.quake.intensity].slice(0,2).join(' ')+'　級內 '+Math.round(m.quake.position*100)+'%　最大加速度 '+m.quake.pga.toFixed(1)+' cm/s²　最大速度 '+m.quake.pgv.toFixed(2)+' cm/s':'震度 —',
    'aRMS '+(m.accel?.toFixed(4)??'—')+' m/s²　角速度 RMS '+(m.rot?.toFixed(3)??'—')+' °/s',
    '裝置 jerk RMS '+(m.jerk?.toFixed(3)??'—')+' m/s³',
    waveWindow+' 秒波形　縱軸 0–'+(scale??'—')+' m/s²',m.fallback?'含重力訊號經高通濾波':'使用去重力加速度'
@@ -2220,7 +2232,7 @@ function showSources(){
   const paint=()=>{const q=search.value.trim();list.replaceChildren();for(const p of DATA.photos.filter(p=>!q||[p.title,p.place,p.credit].join(' ').includes(q)).slice(0,80)){const d=elem('div');d.append(elem('b',p.title),document.createTextNode('　'+p.km.toFixed(1)+' km　'+p.credit+' · '+p.license));list.append(d);}};
   search.oninput=paint;paint();
   body.append(elem('h2','裝置與天氣'));
-  paragraph(body,'乘坐品質取最近 10 秒的三軸加速度，經 1.5–8 Hz 濾波。大字換算成芮氏地震規模，晃動文字依中央氣象署地震震度分級表，小字 aRMS 是均方根，單位為 m/s²。');
+  paragraph(body,'乘坐品質取最近 10 秒的三軸加速度，經 1.5–8 Hz 濾波。大字換算成芮氏地震規模，震度級別依中央氣象署地震震度分級表，小字 aRMS 是均方根，單位為 m/s²。');
   externalLink(body,'中央氣象署地震百問：如何計算規模','https://scweb.cwa.gov.tw/zh-tw/guidance/faqdetail/27');
   externalLink(body,'中央氣象署地震震度分級表','https://www.cwa.gov.tw/Data/service/hottopic/20230817_SC_NewInt.pdf');
   externalLink(body,'Device Orientation and Motion','https://www.w3.org/TR/orientation-event/');
@@ -2239,9 +2251,10 @@ function showSensorDetails(){
   body.append(elem('h2','芮氏規模怎麼換算'));
   paragraph(body,'依中央氣象署「地震百問」的定義：標準扭力式地震儀（週期 0.8 秒、倍率 2800、阻尼 0.8）在距震央 100 公里處記錄的最大振幅，以微米計，取對數就是規模。本程式讓同一具地震儀跟著車廂的實測振動擺動，算出描跡的最大振幅。');
   paragraph(body,'所以大字的意思是「100 公里外發生這個規模的地震，會留下一樣大的描跡」，是換算值，不表示發生了地震。aRMS 是加速度均方根，單位 m/s²。');
-  body.append(elem('h2','震度分級：人的感受'));
+  body.append(elem('h2','震度分級與車上感受'));
+  paragraph(body,'震度下方的橫條是這一級之內的位置：50% 剛好是這個震度，越往左越接近前一級，越往右越接近下一級。');
   const levels=elem('ul',null,'levels');for(const [grade,name,feeling] of CWA_INTENSITY){const li=elem('li');li.append(elem('b',grade+' '+name),elem('span',feeling));levels.append(li);}body.append(levels);
-  paragraph(body,'文字引自交通部中央氣象署地震震度分級表（109 年 1 月 1 日公告修正）。4 級以下依最大加速度、5 級以上依最大速度判定。列車的加減速與過彎屬低頻，已濾除，不計入震度。','fine');
+  paragraph(body,'級別、名稱與判定方式依交通部中央氣象署地震震度分級表（109 年 1 月 1 日公告修正）：4 級以下看最大加速度，5 級以上看最大速度。車上感受由本程式依各級程度改寫，非官方原文。列車的加減速與過彎屬低頻，已濾除，不計入震度。','fine');
   externalLink(body,'中央氣象署地震百問：如何計算規模','https://scweb.cwa.gov.tw/zh-tw/guidance/faqdetail/27');
   externalLink(body,'中央氣象署地震震度分級表','https://www.cwa.gov.tw/Data/service/hottopic/20230817_SC_NewInt.pdf');
   renderSensor(true);
