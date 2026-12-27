@@ -633,17 +633,21 @@ function nextPhotoTrigger(km,random=Math.random) {
 
 // sensors/earthquake
 // v2.1.4: the shaking measured on the train, put on the two earthquake scales that 中央氣象署 teaches.
-// Magnitude (地震百問 26, 如何計算規模): the common logarithm of the largest trace, in micrometres, that a standard
-// torsion (Wood–Anderson) seismometer records 100 km from the epicentre: free period 0.8 s, damping 0.8, gain 2800.
-// The app runs that instrument on the measured acceleration, so the number reads "a quake of this magnitude, 100 km
-// away, would write the same trace". It is an equivalent, not a report of an earthquake.
+// Magnitude (地震百問 26, 如何計算規模): ML = log A − log A0, where A is the largest trace of a standard torsion
+// (Wood–Anderson) seismometer: free period 0.8 s, damping 0.8, gain 2800. The app runs that instrument on the measured
+// acceleration. v2.1.6: the epicentre is taken to be right below (distance 0 km, it was 100 km), so the number reads
+// "a quake of this magnitude straight below would write the same trace". An equivalent, not a report of an earthquake.
 const WOOD_ANDERSON={omega:2*Math.PI/.8,damping:.8,gain:2800};
 const waStep=(()=>{ // exact response over 10 ms with a constant input, four sub-steps per 40 ms sample
  const {omega:w,damping:z}=WOOD_ANDERSON,h=.01,wd=w*Math.sqrt(1-z*z),e=Math.exp(-z*w*h),c=Math.cos(wd*h),s=Math.sin(wd*h);
  return (m,from,to)=>{for(let k=0;k<4;k++){const rest=-(from+(to-from)*(k+.5)/4)/(w*w),y=m.x-rest,v=m.v;
   m.x=rest+e*(y*c+(v+z*w*y)/wd*s);m.v=e*(v*c-(w*w*y+z*w*v)/wd*s);}return m.x*WOOD_ANDERSON.gain*1e6;};
 })();
-function localMagnitude(traceMicrons){return traceMicrons>1?Math.log10(traceMicrons):0;}
+// −log A0 for Taiwan (Shin, 1993; the correction in 中央氣象署's reports), focal depth up to 35 km, epicentral distance
+// 0–80 km: 0.00716 R + log R + 0.39 with A in millimetres and R the hypocentral distance. At 0 km R is the focal depth.
+const QUAKE_SOURCE={epicentralKm:0,depthKm:10};
+const distanceCorrection=(()=>{const r=Math.hypot(QUAKE_SOURCE.epicentralKm,QUAKE_SOURCE.depthKm);return .00716*r+Math.log10(r)+.39;})();
+function localMagnitude(traceMicrons){return traceMicrons>0?Math.max(0,Math.log10(traceMicrons/1000)+distanceCorrection):0;}
 // Grades and names: 交通部中央氣象署地震震度分級表（109 年 1 月 1 日公告修正）. v2.1.5: the third column is this app's own
 // wording, at most 20 characters, which says what each published grade means aboard a moving vehicle.
 const CWA_INTENSITY=[
@@ -2249,8 +2253,9 @@ function showSensorDetails(){
   const chart=elem('canvas',null,'sensor-chart');chart.id='detailWave';chart.width=1000;chart.height=240;body.append(chart,elem('pre'));body.lastChild.id='detailMetrics';
   paragraph(body,'波形的縱軸隨視窗內最大振幅調整。取樣間隔超過 0.5 秒會重新暖機。','fine');
   body.append(elem('h2','芮氏規模怎麼換算'));
-  paragraph(body,'依中央氣象署「地震百問」的定義：標準扭力式地震儀（週期 0.8 秒、倍率 2800、阻尼 0.8）在距震央 100 公里處記錄的最大振幅，以微米計，取對數就是規模。本程式讓同一具地震儀跟著車廂的實測振動擺動，算出描跡的最大振幅。');
-  paragraph(body,'所以大字的意思是「100 公里外發生這個規模的地震，會留下一樣大的描跡」，是換算值，不表示發生了地震。aRMS 是加速度均方根，單位 m/s²。');
+  paragraph(body,'依中央氣象署「地震百問」的定義：標準扭力式地震儀（週期 0.8 秒、倍率 2800、阻尼 0.8）記錄的最大振幅取對數，再加上距離修正量，就是規模。本程式讓同一具地震儀跟著車廂的實測振動擺動，算出描跡的最大振幅。');
+  paragraph(body,'距離修正假設震央距離為 0 公里、震源深度為 '+QUAKE_SOURCE.depthKm+' 公里，採用臺灣地震的修正式 0.00716R＋log R＋0.39（Shin, 1993；R 為震源距離，振幅以毫米計）。所以大字的意思是「正下方發生這個規模的地震，會留下一樣大的描跡」，是換算值，不表示發生了地震。aRMS 是加速度均方根，單位 m/s²。');
+  externalLink(body,'臺灣地震規模的距離修正式（引自 Chen 等人，2003）','https://web.ntnu.edu.tw/~kjchen/published%20papers/2003%20Temporal%20.pdf');
   body.append(elem('h2','震度分級與車上感受'));
   paragraph(body,'震度下方的橫條是這一級之內的位置：50% 剛好是這個震度，越往左越接近前一級，越往右越接近下一級。');
   const levels=elem('ul',null,'levels');for(const [grade,name,feeling] of CWA_INTENSITY){const li=elem('li');li.append(elem('b',grade+' '+name),elem('span',feeling));levels.append(li);}body.append(levels);
